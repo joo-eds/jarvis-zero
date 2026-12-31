@@ -526,13 +526,18 @@ def run_viewport_audit(
     # 7. Settings view
     page.click(".nav-item[data-view='settings']")
     page.wait_for_selector("#btn-save-settings", timeout=8000)
-    page.click("#btn-save-settings")
-    page.wait_for_selector(".jarvis-toast.ok", timeout=8000)
-    toast_txt = (page.text_content(".jarvis-toast.ok") or "").strip()
-    if "Pengaturan Disimpan" not in toast_txt:
-        report.fail(f"{vp_tag}:settings:save_toast", f"unexpected toast: {toast_txt!r}")
-    else:
-        report.ok(f"{vp_tag}:settings:save_toast")
+    with page.expect_response(
+        lambda r: "/api/settings" in r.url and r.request.method == "PUT",
+        timeout=8000,
+    ):
+        page.click("#btn-save-settings")
+    page.wait_for_function(
+        """() => Array.from(document.querySelectorAll('.jarvis-toast.ok')).some(
+            el => (el.textContent || '').includes('Pengaturan Disimpan')
+        )""",
+        timeout=8000,
+    )
+    report.ok(f"{vp_tag}:settings:save_toast")
     run_dom_audit(page, report, f"{vp_tag}:settings")
 
     # 8. Sticky Holo mode (?sticky=1)
