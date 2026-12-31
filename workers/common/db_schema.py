@@ -9,18 +9,18 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "sensitivity_multiplier": 4.0,
+    "sensitivity_multiplier": 3.2,
     "adaptive_noise_floor": True,
-    "min_interval_ms": 150.0,
-    "max_interval_ms": 650.0,
-    "cooldown_ms": 1500.0,
+    "min_interval_ms": 120.0,
+    "max_interval_ms": 850.0,
+    "cooldown_ms": 1200.0,
     "loopback_suppression": True,
     "fallback_hotkey": "Ctrl+Alt+Space",
     "autostart_windows": True,
     "stt_model": "base",
-    "silence_timeout_s": 2.0,
-    "theme_variant": "ironman-holo",
-    "tts_muted": False,
+    "silence_timeout_s": 2.2,
+    "theme_variant": "minimal-glass",
+    "tts_muted": True,
     "mic_muted": False,
     "sfx_enabled": True,
     "focus_pomodoro_min": 25,
@@ -30,6 +30,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "triple_clap_command": "screenshot",
     "proactive_rules_enabled": True,
     "clipboard_poll_ms": 600,
+    # v2.0 settings
+    "mic_device_index": None,
+    "wakeword_enabled": False,
+    "wakeword_phrase": "hey jarvis",
+    "onboarding_completed": False,
+    "clap_sensitivity_preset": "balanced",
+    "developer_mode": False,
 }
 
 JARVIS_DB_DDL = """
@@ -287,6 +294,39 @@ CREATE TABLE IF NOT EXISTS context_history (
     item_type TEXT NOT NULL,
     title TEXT NOT NULL,
     payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- v2.0: Self-learning NLU corrections, personal memory, and simple Routines
+CREATE TABLE IF NOT EXISTS nlu_corrections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phrase TEXT NOT NULL UNIQUE,
+    normalized_phrase TEXT NOT NULL,
+    target_intent TEXT NOT NULL,
+    target_slots_json TEXT NOT NULL DEFAULT '{}',
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS user_memory (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL DEFAULT 'preference',
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS routines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    trigger_phrase TEXT NOT NULL DEFAULT '',
+    trigger_type TEXT NOT NULL DEFAULT 'voice',
+    trigger_config_json TEXT NOT NULL DEFAULT '{}',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    icon TEXT NOT NULL DEFAULT 'zap',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run_at TEXT,
+    last_run_summary TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 """

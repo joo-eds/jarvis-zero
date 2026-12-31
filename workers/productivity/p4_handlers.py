@@ -82,11 +82,22 @@ def register_handlers(
         "win.launch_app",
         lambda p: win.launch_app(str(p.get("target", "")), args=p.get("args")),
     )
+    server.register(
+        "win.close_app",
+        lambda p: win.close_app(str(p.get("target", "")), confirmed=bool(p.get("confirmed", True))),
+    )
     server.register("win.get_volume", lambda _p: win.get_volume())
     server.register("win.set_volume", lambda p: win.set_volume(int(p.get("percent", 50))))
+    server.register("win.adjust_volume", lambda p: win.adjust_volume(int(p.get("delta", 0))))
     server.register("win.set_mute", lambda p: win.set_mute(bool(p.get("muted", True))))
     server.register("win.get_brightness", lambda _p: win.get_brightness())
     server.register("win.set_brightness", lambda p: win.set_brightness(int(p.get("percent", 75))))
+    server.register("win.adjust_brightness", lambda p: win.adjust_brightness(int(p.get("delta", 0))))
+    server.register("win.media", lambda p: win.control_media(str(p.get("action", "play_pause"))))
+    server.register(
+        "win.window",
+        lambda p: win.control_window(str(p.get("action", "maximize")), prev_hwnd=int(p.get("prev_hwnd", 0))),
+    )
     server.register("win.lock", lambda p: win.lock_workstation(confirmed=bool(p.get("confirmed", False))))
     server.register("win.sleep", lambda p: win.sleep_system(confirmed=bool(p.get("confirmed", False))))
     server.register(

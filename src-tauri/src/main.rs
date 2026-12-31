@@ -5,8 +5,9 @@ mod commands;
 use commands::{
     execute_command, execute_phase1_command, fill_command_slot, get_action_log, get_paths_info,
     get_settings, get_sticky_card, get_telemetry, get_vault_cards, get_workers, hide_hud,
-    open_sticky_card, resolve_disambiguation, restart_worker, send_audio_rpc, send_worker_rpc,
-    show_hud, summon_hud, toggle_mic_mute, undo_last_action, update_settings, AppState,
+    open_local_path, open_sticky_card, resolve_disambiguation, restart_worker, send_audio_rpc,
+    send_worker_rpc, show_hud, summon_hud, toggle_mic_mute, undo_last_action, update_settings,
+    AppState,
 };
 use jarvis_core::{
     JarvisDb, JarvisPaths, NotificationCallback, SettingsStore, TelemetryCollector,
@@ -309,6 +310,7 @@ fn main() {
             fill_command_slot,
             open_sticky_card,
             get_sticky_card,
+            open_local_path,
             get_action_log,
             get_vault_cards,
             get_paths_info,

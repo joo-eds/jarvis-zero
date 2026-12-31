@@ -107,6 +107,44 @@ class WinControlsManager:
         discovered: list[tuple[str, str]] = []
         seen_aliases: set[str] = set()
 
+        # Also include Desktop shortcuts and common Windows install paths for better discovery
+        if sys.platform == "win32" and dirs is None and self._start_menu_dirs is None:
+            user_profile = os.environ.get("USERPROFILE")
+            if user_profile:
+                desk = Path(user_profile) / "Desktop"
+                if desk.is_dir():
+                    scan_dirs.append(desk)
+            common_apps = {
+                "chrome": [
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                ],
+                "edge": [
+                    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                ],
+                "firefox": [
+                    r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                ],
+                "notepad": [r"C:\Windows\System32\notepad.exe"],
+                "explorer": [r"C:\Windows\explorer.exe"],
+                "calc": [r"C:\Windows\System32\calc.exe"],
+                "taskmgr": [r"C:\Windows\System32\Taskmgr.exe"],
+            }
+            local_app = os.environ.get("LOCALAPPDATA")
+            if local_app:
+                common_apps["vscode"] = [str(Path(local_app) / "Programs" / "Microsoft VS Code" / "Code.exe")]
+                common_apps["cursor"] = [str(Path(local_app) / "Programs" / "cursor" / "Cursor.exe")]
+                common_apps["spotify"] = [str(Path(os.environ.get("APPDATA", "")) / "Spotify" / "Spotify.exe")]
+                common_apps["discord"] = [str(Path(local_app) / "Discord" / "Update.exe")]
+            for alias, cands in common_apps.items():
+                if alias not in seen_aliases:
+                    for c in cands:
+                        if Path(c).is_file():
+                            seen_aliases.add(alias)
+                            discovered.append((alias, c))
+                            break
+
         for root_dir in scan_dirs:
             if not root_dir.is_dir():
                 continue
@@ -210,27 +248,91 @@ class WinControlsManager:
         clean = (target or "").strip()
         if not clean:
             return None
+        low = clean.lower()
+
+        # Built-in Windows URI / shell commands
+        builtin_uris = {
+            "ms-settings:": "ms-settings:",
+            "settings": "ms-settings:",
+            "whatsapp": "whatsapp:",
+        }
+        if low in builtin_uris:
+            return builtin_uris[low]
+
+        # Exact alias lookup
         conn = connect_jarvis_db(self.db_path)
         try:
             row = conn.execute(
                 "SELECT executable_path FROM app_aliases WHERE lower(alias) = ?",
-                (clean.lower(),),
+                (low,),
             ).fetchone()
             if row:
                 return str(row["executable_path"])
+
+            # Fuzzy / substring lookup against indexed Start Menu & custom aliases
+            rows = conn.execute("SELECT alias, executable_path FROM app_aliases").fetchall()
+            best_score = 0.0
+            best_path: str | None = None
+            from difflib import SequenceMatcher
+
+            for r in rows:
+                alias_str = str(r["alias"]).lower()
+                if low in alias_str or alias_str in low:
+                    score = 0.88 + 0.1 * (min(len(low), len(alias_str)) / max(1, max(len(low), len(alias_str))))
+                else:
+                    score = SequenceMatcher(None, low, alias_str).ratio()
+                if score > best_score:
+                    best_score = score
+                    best_path = str(r["executable_path"])
+            if best_score >= 0.72 and best_path:
+                return best_path
         finally:
             conn.close()
 
-        candidate = Path(clean)
+        # Fallback executable name mapping
+        fallback_bins = {
+            "vscode": "code",
+            "vs code": "code",
+            "chrome": "chrome",
+            "edge": "msedge",
+            "kalkulator": "calc",
+            "calculator": "calc",
+            "terminal": "wt",
+            "explorer": "explorer",
+            "notepad": "notepad",
+            "task manager": "taskmgr",
+        }
+        mapped = fallback_bins.get(low, clean)
+        candidate = Path(mapped)
         if candidate.is_file():
             return str(candidate)
-        found = shutil.which(clean)
-        return found
+        found = shutil.which(mapped)
+        if found:
+            return found
+        # On real Windows non-headless, allow launching standard known binaries/apps by name
+        if sys.platform == "win32" and not self.headless and low in fallback_bins:
+            return mapped
+        return None
 
     def launch_app(self, target: str, args: list[str] | None = None) -> dict[str, Any]:
         resolved = self.resolve_app(target)
         if not resolved:
-            raise FileNotFoundError(f"Application or alias not found: {target}")
+            if self.headless:
+                known_headless = {
+                    "chrome", "msedge", "edge", "firefox", "code", "vscode", "cursor",
+                    "notepad", "explorer", "wt", "terminal", "powershell", "cmd",
+                    "spotify", "discord", "whatsapp", "telegram", "winword", "excel",
+                    "powerpnt", "calc", "mspaint", "taskmgr",
+                }
+                if target.strip().lower() in known_headless:
+                    return {
+                        "launched": True,
+                        "target": target,
+                        "executable_path": target.strip().lower(),
+                        "pid": 0,
+                        "simulated": True,
+                    }
+            raise FileNotFoundError(f"Aplikasi '{target}' belum ditemukan di komputer ini.")
         safe_args = [str(a) for a in (args or [])]
         cmd = [resolved, *safe_args]
 
@@ -241,12 +343,97 @@ class WinControlsManager:
         if self.headless:
             return {"launched": True, "target": target, "executable_path": resolved, "pid": 0, "simulated": True}
 
-        if sys.platform == "win32" and resolved.lower().endswith(".lnk") and not safe_args:
+        if sys.platform == "win32" and (resolved.lower().endswith(".lnk") or resolved.endswith(":")) and not safe_args:
             os.startfile(resolved)  # noqa: S606
             return {"launched": True, "target": target, "executable_path": resolved, "pid": None, "simulated": False}
 
         proc = subprocess.Popen(cmd, shell=False)  # noqa: S603
         return {"launched": True, "target": target, "executable_path": resolved, "pid": proc.pid, "simulated": False}
+
+    def close_app(self, target: str, *, confirmed: bool = True) -> dict[str, Any]:
+        clean = (target or "").strip().lower()
+        if not clean:
+            raise ValueError("Nama aplikasi kosong.")
+        if not confirmed:
+            return {"ok": False, "needs_confirm": True, "target": target}
+        if self.headless:
+            return {"ok": True, "target": target, "closed_count": 1, "simulated": True}
+
+        closed = 0
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pname = str(proc.info.get("name") or "").lower()
+                if clean in pname and int(proc.info["pid"]) != os.getpid():
+                    proc.terminate()
+                    closed += 1
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        return {"ok": closed > 0, "target": target, "closed_count": closed, "simulated": False}
+
+    def adjust_volume(self, delta: int) -> dict[str, Any]:
+        cur = int(self.get_volume().get("volume_percent", 50))
+        return self.set_volume(max(0, min(100, cur + int(delta))))
+
+    def adjust_brightness(self, delta: int) -> dict[str, Any]:
+        cur = int(self.get_brightness().get("brightness_percent", 75))
+        return self.set_brightness(max(5, min(100, cur + int(delta))))
+
+    def control_media(self, action: str) -> dict[str, Any]:
+        act = (action or "play_pause").strip().lower()
+        vk_map = {
+            "play_pause": 0xB3,  # VK_MEDIA_PLAY_PAUSE
+            "pause": 0xB3,
+            "play": 0xB3,
+            "next": 0xB0,        # VK_MEDIA_NEXT_TRACK
+            "prev": 0xB1,        # VK_MEDIA_PREV_TRACK
+        }
+        vk = vk_map.get(act, 0xB3)
+        if sys.platform == "win32" and not self.headless:
+            try:
+                user32 = ctypes.windll.user32
+                user32.keybd_event(vk, 0, 0, 0)
+                user32.keybd_event(vk, 0, 2, 0)  # KEYEVENTF_KEYUP
+                return {"ok": True, "media_action": act, "simulated": False}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "media_action": act, "error": str(exc), "simulated": False}
+        return {"ok": True, "media_action": act, "simulated": True}
+
+    def control_window(self, action: str, prev_hwnd: int = 0) -> dict[str, Any]:
+        act = (action or "maximize").strip().lower()
+        if sys.platform == "win32" and not self.headless:
+            try:
+                user32 = ctypes.windll.user32
+                hwnd = int(prev_hwnd) if prev_hwnd else int(user32.GetForegroundWindow())
+                if act == "minimize_all":
+                    # Win + D
+                    user32.keybd_event(0x5B, 0, 0, 0)
+                    user32.keybd_event(0x44, 0, 0, 0)
+                    user32.keybd_event(0x44, 0, 2, 0)
+                    user32.keybd_event(0x5B, 0, 2, 0)
+                    return {"ok": True, "window_action": act, "simulated": False}
+                if act == "snap_left" and hwnd:
+                    user32.SetForegroundWindow(hwnd)
+                    user32.keybd_event(0x5B, 0, 0, 0)
+                    user32.keybd_event(0x25, 0, 0, 0)
+                    user32.keybd_event(0x25, 0, 2, 0)
+                    user32.keybd_event(0x5B, 0, 2, 0)
+                    return {"ok": True, "window_action": act, "simulated": False}
+                if act == "snap_right" and hwnd:
+                    user32.SetForegroundWindow(hwnd)
+                    user32.keybd_event(0x5B, 0, 0, 0)
+                    user32.keybd_event(0x27, 0, 0, 0)
+                    user32.keybd_event(0x27, 0, 2, 0)
+                    user32.keybd_event(0x5B, 0, 2, 0)
+                    return {"ok": True, "window_action": act, "simulated": False}
+                if act == "maximize" and hwnd:
+                    user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+                    return {"ok": True, "window_action": act, "simulated": False}
+                if act == "close_active" and hwnd:
+                    user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+                    return {"ok": True, "window_action": act, "simulated": False}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "window_action": act, "error": str(exc), "simulated": False}
+        return {"ok": True, "window_action": act, "prev_hwnd": int(prev_hwnd), "simulated": True}
 
     # ------------------------------------------------------------------
     # Audio Volume & Mute (pycaw with safe fallback)

@@ -12,6 +12,7 @@ import numpy as np
 from workers.common.paths import resolve_paths
 from workers.common.rpc import JsonRpcServer, RpcError, log_stderr
 from workers.stt_parser.context import ChainedSplitter, ContextStack
+from workers.stt_parser.model_manager import ModelManager
 from workers.stt_parser.parser import ThreeLayerParser
 from workers.stt_parser.transcriber import OfflineTranscriber, SharedMicCapture
 from workers.stt_parser.tts import OfflineTtsEngine
@@ -26,16 +27,30 @@ class SttParserWorker:
 
         silero_path = self.paths.models_dir / "silero_vad.onnx"
         self.vad = SileroVadSession(model_path=silero_path)
-        self.transcriber = OfflineTranscriber(models_dir=self.paths.models_dir)
-        self.parser = ThreeLayerParser()
+        self.transcriber = OfflineTranscriber(models_dir=self.paths.models_dir, model_size="small")
+        self.model_manager = ModelManager(
+            models_dir=self.paths.models_dir,
+            notify_fn=lambda evt, payload: self.rpc.notify(evt, payload),
+            on_stt_downloaded=self._on_stt_model_downloaded,
+        )
+        self.parser = ThreeLayerParser(
+            db_path=self.paths.jarvis_db,
+            models_dir=self.paths.models_dir,
+            skills_dir=self.paths.skills_dir,
+        )
         self.context = ContextStack(max_items=10)
         self.splitter = ChainedSplitter()
         self.tts = OfflineTtsEngine(models_dir=self.paths.models_dir)
+        self.tts.set_muted(True)  # v2 silent-first typewriter mode
         self.mic = SharedMicCapture(on_frame=self._on_mic_frame)
 
         self._elapsed_listen_s: float = 0.0
         self._pending_slots_by_intent: dict[str, dict[str, Any]] = {}
         self._register_handlers()
+
+    def _on_stt_model_downloaded(self, model_size: str) -> None:
+        with self._lock:
+            self.transcriber.load_model(model_size)
 
     def _register_handlers(self) -> None:
         self.rpc.register("ping", self._handle_ping)
@@ -53,6 +68,13 @@ class SttParserWorker:
         self.rpc.register("tts.speak", self._handle_tts_speak)
         self.rpc.register("tts.interrupt", self._handle_tts_interrupt)
         self.rpc.register("tts.set_muted", self._handle_tts_set_muted)
+        self.rpc.register("models.status", self._handle_models_status)
+        self.rpc.register("models.download", self._handle_models_download)
+        self.rpc.register("stt.list_devices", self._handle_list_devices)
+        self.rpc.register("stt.select_device", self._handle_select_device)
+        self.rpc.register("nlu.learn_correction", self._handle_learn_correction)
+        self.rpc.register("nlu.list_corrections", self._handle_list_corrections)
+        self.rpc.register("nlu.delete_correction", self._handle_delete_correction)
         self.rpc.register("shutdown", self._handle_shutdown)
 
     def _emit_vad_events(self, events: list[VadEvent]) -> None:
@@ -115,12 +137,22 @@ class SttParserWorker:
             return None
         res = self.transcriber.transcribe_pcm(buf, sample_rate=SAMPLE_RATE, is_interim=False)
         if res.dropped or not res.text:
-            return {"dropped": True, "no_speech_prob": round(res.no_speech_prob, 3), "text": ""}
+            payload: dict[str, Any] = {
+                "dropped": True,
+                "no_speech_prob": round(res.no_speech_prob, 3),
+                "text": "",
+                "backend": res.backend,
+            }
+            if res.error:
+                payload["error"] = res.error
+                self.rpc.notify("stt.error", {"backend": res.backend, "message": res.error})
+            return payload
         payload = {
             "text": res.text,
             "language": res.language,
             "duration_s": round(res.duration_s, 3),
             "no_speech_prob": round(res.no_speech_prob, 3),
+            "backend": res.backend,
         }
         self.rpc.notify("stt.final", payload)
         return payload
@@ -353,6 +385,40 @@ class SttParserWorker:
     def _handle_tts_set_muted(self, params: dict[str, Any]) -> dict[str, Any]:
         muted = bool(params.get("muted", not self.tts.muted))
         return {"muted": self.tts.set_muted(muted)}
+
+    def _handle_models_status(self, _params: dict[str, Any]) -> dict[str, Any]:
+        return self.model_manager.status(active_stt_model=self.transcriber.model_size)
+
+    def _handle_models_download(self, params: dict[str, Any]) -> dict[str, Any]:
+        stt_model = str(params.get("stt_model", self.transcriber.model_size or "small"))
+        include_emb = bool(params.get("include_embedding", True))
+        return self.model_manager.start_download(stt_model=stt_model, include_embedding=include_emb)
+
+    def _handle_list_devices(self, _params: dict[str, Any]) -> dict[str, Any]:
+        return {"devices": self.mic.list_input_devices()}
+
+    def _handle_select_device(self, params: dict[str, Any]) -> dict[str, Any]:
+        raw_idx = params.get("device_index")
+        idx = int(raw_idx) if raw_idx is not None else None
+        return self.mic.set_device(idx)
+
+    def _handle_learn_correction(self, params: dict[str, Any]) -> dict[str, Any]:
+        phrase = str(params.get("phrase", "")).strip()
+        target_intent = str(params.get("target_intent", "")).strip()
+        target_slots = params.get("target_slots") if isinstance(params.get("target_slots"), dict) else {}
+        if not phrase or not target_intent:
+            raise RpcError(-32602, "Invalid Params: 'phrase' and 'target_intent' are required")
+        return self.parser.corrections.learn(phrase, target_intent, target_slots)
+
+    def _handle_list_corrections(self, params: dict[str, Any]) -> dict[str, Any]:
+        limit = int(params.get("limit", 50))
+        return {"corrections": self.parser.corrections.list_all(limit=limit)}
+
+    def _handle_delete_correction(self, params: dict[str, Any]) -> dict[str, Any]:
+        cid = params.get("id")
+        if cid is None:
+            raise RpcError(-32602, "Invalid Params: 'id' is required")
+        return {"deleted": self.parser.corrections.delete(int(cid))}
 
     def _handle_shutdown(self, _params: dict[str, Any]) -> dict[str, Any]:
         self.mic.stop()

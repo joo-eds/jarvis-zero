@@ -35,23 +35,30 @@ pub struct JarvisSettings {
     pub triple_clap_command: String,
     pub proactive_rules_enabled: bool,
     pub clipboard_poll_ms: u32,
+    // v2.0 settings
+    pub mic_device_index: Option<i32>,
+    pub wakeword_enabled: bool,
+    pub wakeword_phrase: String,
+    pub onboarding_completed: bool,
+    pub clap_sensitivity_preset: String,
+    pub developer_mode: bool,
 }
 
 impl Default for JarvisSettings {
     fn default() -> Self {
         Self {
-            sensitivity_multiplier: 4.0,
+            sensitivity_multiplier: 3.2,
             adaptive_noise_floor: true,
-            min_interval_ms: 150.0,
-            max_interval_ms: 650.0,
-            cooldown_ms: 1500.0,
+            min_interval_ms: 120.0,
+            max_interval_ms: 850.0,
+            cooldown_ms: 1200.0,
             loopback_suppression: true,
             fallback_hotkey: "Ctrl+Alt+Space".to_string(),
             autostart_windows: true,
             stt_model: "base".to_string(),
-            silence_timeout_s: 2.0,
-            theme_variant: "ironman-holo".to_string(),
-            tts_muted: false,
+            silence_timeout_s: 2.2,
+            theme_variant: "minimal-glass".to_string(),
+            tts_muted: true,
             mic_muted: false,
             sfx_enabled: true,
             focus_pomodoro_min: 25,
@@ -61,6 +68,12 @@ impl Default for JarvisSettings {
             triple_clap_command: "screenshot".to_string(),
             proactive_rules_enabled: true,
             clipboard_poll_ms: 600,
+            mic_device_index: None,
+            wakeword_enabled: false,
+            wakeword_phrase: "hey jarvis".to_string(),
+            onboarding_completed: false,
+            clap_sensitivity_preset: "balanced".to_string(),
+            developer_mode: false,
         }
     }
 }
@@ -74,8 +87,17 @@ impl JarvisSettings {
             .clamp(self.min_interval_ms + 100.0, 1200.0);
         self.cooldown_ms = self.cooldown_ms.clamp(300.0, 5000.0);
         self.silence_timeout_s = self.silence_timeout_s.clamp(1.0, 4.0);
-        if self.stt_model != "base" && self.stt_model != "small" {
+        if !matches!(self.stt_model.as_str(), "tiny" | "base" | "small" | "medium") {
             self.stt_model = "base".to_string();
+        }
+        if !matches!(
+            self.clap_sensitivity_preset.as_str(),
+            "relaxed" | "balanced" | "strict"
+        ) {
+            self.clap_sensitivity_preset = "balanced".to_string();
+        }
+        if self.wakeword_phrase.trim().is_empty() {
+            self.wakeword_phrase = "hey jarvis".to_string();
         }
         if self.fallback_hotkey.trim().is_empty() {
             self.fallback_hotkey = "Ctrl+Alt+Space".to_string();

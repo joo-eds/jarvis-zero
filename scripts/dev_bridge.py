@@ -137,8 +137,14 @@ def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
     clean["max_interval_ms"] = max(clean["min_interval_ms"] + 100.0, min(1200.0, float(clean["max_interval_ms"])))
     clean["cooldown_ms"] = max(300.0, min(5000.0, float(clean["cooldown_ms"])))
     clean["silence_timeout_s"] = max(1.0, min(4.0, float(clean["silence_timeout_s"])))
-    if clean["stt_model"] not in ("base", "small"):
+    if clean["stt_model"] not in ("tiny", "base", "small", "medium"):
         clean["stt_model"] = "base"
+    if clean.get("clap_sensitivity_preset") not in ("relaxed", "balanced", "strict"):
+        clean["clap_sensitivity_preset"] = "balanced"
+    clean["wakeword_enabled"] = bool(clean.get("wakeword_enabled", False))
+    clean["wakeword_phrase"] = str(clean.get("wakeword_phrase") or "hey jarvis")
+    clean["onboarding_completed"] = bool(clean.get("onboarding_completed", False))
+    clean["developer_mode"] = bool(clean.get("developer_mode", False))
     clean["focus_pomodoro_min"] = max(5, min(120, int(clean["focus_pomodoro_min"])))
     clean["focus_break_min"] = max(1, min(60, int(clean["focus_break_min"])))
     clean["clipboard_poll_ms"] = max(200, min(5000, int(clean["clipboard_poll_ms"])))
@@ -904,6 +910,190 @@ def api_stt_cancel():
         return supervisor.send("stt_parser", "stt.cancel", {})
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# v2.0 Model Manager, Mic Switcher, False-Trigger Blacklist, Self-Learning, Routines, & Safe Preview
+@app.get("/api/models/status")
+def api_models_status():
+    try:
+        return supervisor.send("stt_parser", "models.status", {})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/models/download")
+def api_models_download(body: dict[str, Any] | None = None):
+    try:
+        return supervisor.send("stt_parser", "models.download", body or {})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/audio/devices")
+def api_audio_devices():
+    try:
+        return supervisor.send("audio_wake", "audio.list_devices", {})
+    except Exception as exc:  # noqa: BLE001
+        return {"devices": [], "error": str(exc)}
+
+
+@app.post("/api/audio/device")
+def api_audio_select_device(body: dict[str, Any]):
+    idx = body.get("device_index")
+    out: dict[str, Any] = {}
+    try:
+        out["audio_wake"] = supervisor.send("audio_wake", "audio.select_device", {"device_index": idx})
+    except Exception as exc:  # noqa: BLE001
+        out["audio_wake_error"] = str(exc)
+    try:
+        out["stt_parser"] = supervisor.send("stt_parser", "stt.select_device", {"device_index": idx})
+    except Exception as exc:  # noqa: BLE001
+        out["stt_parser_error"] = str(exc)
+    return out
+
+
+@app.post("/api/audio/false-trigger")
+def api_audio_false_trigger():
+    try:
+        return supervisor.send("audio_wake", "audio.mark_false_trigger", {})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/nlu/corrections")
+def api_nlu_corrections(limit: int = 50):
+    try:
+        return supervisor.send("stt_parser", "nlu.list_corrections", {"limit": limit})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/nlu/corrections")
+def api_nlu_learn(body: dict[str, Any]):
+    try:
+        return supervisor.send("stt_parser", "nlu.learn_correction", body)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/routines")
+def api_routines_list():
+    try:
+        presets = supervisor.send("automation", "routines.presets", {})
+        routines = supervisor.send("automation", "routines.list", {})
+        return {"presets": presets.get("presets", []), "routines": routines.get("routines", [])}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/routines")
+def api_routines_save(body: dict[str, Any]):
+    try:
+        return supervisor.send("automation", "routines.save", body)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/routines/parse")
+def api_routines_parse(body: dict[str, Any]):
+    try:
+        return supervisor.send("automation", "routines.parse_text", {"text": str(body.get("text", ""))})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/routines/{routine_id}/toggle")
+def api_routines_toggle(routine_id: int, body: dict[str, Any]):
+    try:
+        return supervisor.send("automation", "routines.toggle", {"id": routine_id, "enabled": bool(body.get("enabled", True))})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/routines/{routine_id}")
+def api_routines_delete(routine_id: int):
+    try:
+        return supervisor.send("automation", "routines.delete", {"id": routine_id})
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/routines/{routine_id}/run")
+def api_routines_run(routine_id: int):
+    try:
+        ran = supervisor.send("automation", "routines.run", {"id": routine_id})
+        return dispatcher._execute_queued_routine_steps(ran)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/routines/run-preset")
+def api_routines_run_preset(body: dict[str, Any]):
+    try:
+        ran = supervisor.send("automation", "routines.run", {"name_or_phrase": str(body.get("name", ""))})
+        return dispatcher._execute_queued_routine_steps(ran)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _is_safe_local_path(target: Path) -> bool:
+    try:
+        resolved = target.resolve()
+    except Exception:  # noqa: BLE001
+        return False
+    allowed_roots = [PATHS.vault_dir.resolve()]
+    home = Path.home()
+    for sub in ("Desktop", "Documents", "Downloads", "Pictures"):
+        d = home / sub
+        if d.exists():
+            allowed_roots.append(d.resolve())
+    return any(str(resolved).startswith(str(root)) for root in allowed_roots)
+
+
+@app.get("/api/file/preview")
+def api_file_preview(path: str):
+    from fastapi.responses import FileResponse
+
+    target = Path(path)
+    if not _is_safe_local_path(target) or not target.is_file():
+        raise HTTPException(status_code=404, detail="File preview unavailable")
+    if target.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        raise HTTPException(status_code=400, detail="Unsupported image format")
+    return FileResponse(str(target))
+
+
+@app.post("/api/folder/peek")
+def api_folder_peek(body: dict[str, Any]):
+    target = Path(str(body.get("path", "")))
+    if not _is_safe_local_path(target) or not target.is_dir():
+        return {"path": str(target), "items": []}
+    items = []
+    for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))[:24]:
+        items.append(
+            {
+                "name": entry.name,
+                "path": str(entry),
+                "is_dir": entry.is_dir(),
+                "extension": entry.suffix.lower() if entry.is_file() else "",
+                "size_bytes": entry.stat().st_size if entry.is_file() else 0,
+            }
+        )
+    return {"path": str(target), "items": items}
+
+
+@app.post("/api/file/open")
+def api_file_open(body: dict[str, Any]):
+    raw = str(body.get("path", "")).strip()
+    if raw.startswith(("http://", "https://")):
+        return {"opened": True, "url": raw, "mode": "browser"}
+    target = Path(raw)
+    if not _is_safe_local_path(target) or not target.exists():
+        raise HTTPException(status_code=404, detail="Path not accessible")
+    if os.environ.get("JARVIS_BRIDGE_HEADLESS") == "1":
+        return {"opened": True, "path": str(target), "simulated": True}
+    if sys.platform == "win32":
+        os.startfile(str(target))  # noqa: S606
+    return {"opened": True, "path": str(target), "simulated": False}
 
 
 @app.websocket("/ws")

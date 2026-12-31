@@ -29,9 +29,10 @@ class TranscriptResult:
     dropped: bool
     backend: str
     is_interim: bool = False
+    error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "text": self.text,
             "language": self.language,
             "duration_s": round(self.duration_s, 3),
@@ -40,6 +41,9 @@ class TranscriptResult:
             "backend": self.backend,
             "is_interim": self.is_interim,
         }
+        if self.error:
+            data["error"] = self.error
+        return data
 
 
 def _read_wav_pcm(path: Path) -> tuple[np.ndarray, int, str | None]:
@@ -99,16 +103,16 @@ class OfflineTranscriber:
     def __init__(
         self,
         models_dir: Path | None = None,
-        model_size: str = "base",
+        model_size: str = "small",
         interim_interval_s: float = INTERIM_INTERVAL_S,
         no_speech_threshold: float = NO_SPEECH_DROP_THRESHOLD,
     ) -> None:
         self.models_dir = models_dir
-        self.model_size = model_size if model_size in ("base", "small", "tiny") else "base"
+        self.model_size = model_size if model_size in ("tiny", "base", "small", "medium") else "small"
         self.interim_interval_s = float(interim_interval_s)
         self.no_speech_threshold = float(no_speech_threshold)
         self._whisper_model: Any = None
-        self.backend_name: str = "offline_fixture"
+        self.backend_name: str = "model_not_ready"
         self._mock_fn: Callable[[np.ndarray, int, str | None, bool], TranscriptResult | dict[str, Any]] | None = None
         self._last_interim_ts: float = 0.0
         self._try_load_whisper()
@@ -116,25 +120,28 @@ class OfflineTranscriber:
     def _find_cached_model_dir(self, model_size: str) -> Path | None:
         if self.models_dir is None or not self.models_dir.exists():
             return None
-        candidates = [
-            self.models_dir / f"faster-whisper-{model_size}",
-            self.models_dir / f"whisper-{model_size}",
-            self.models_dir / model_size,
-        ]
-        for cand in candidates:
-            if cand.exists() and (cand / "model.bin").exists():
-                return cand
+        # Check requested size first, then gracefully pick any other installed faster-whisper model
+        ordered = [model_size] + [s for s in ("small", "base", "tiny", "medium") if s != model_size]
+        for size in ordered:
+            candidates = [
+                self.models_dir / f"faster-whisper-{size}",
+                self.models_dir / f"whisper-{size}",
+                self.models_dir / size,
+            ]
+            for cand in candidates:
+                if cand.exists() and (cand / "model.bin").exists():
+                    return cand
         return None
 
     def _try_load_whisper(self) -> bool:
         if os.environ.get("JARVIS_STT_HEADLESS") == "1":
             self._whisper_model = None
-            self.backend_name = "offline_fixture"
+            self.backend_name = "model_not_ready"
             return False
         model_dir = self._find_cached_model_dir(self.model_size)
         if model_dir is None:
             self._whisper_model = None
-            self.backend_name = "offline_fixture"
+            self.backend_name = "model_not_ready"
             return False
         try:
             from faster_whisper import WhisperModel  # type: ignore[import-not-found]
@@ -149,13 +156,13 @@ class OfflineTranscriber:
             log_stderr(f"Loaded Faster-Whisper INT8 model from {model_dir}", worker="stt_parser")
             return True
         except Exception as exc:  # noqa: BLE001
-            log_stderr(f"Faster-Whisper unavailable ({exc}); using offline fallback", worker="stt_parser")
+            log_stderr(f"Faster-Whisper unavailable ({exc}); model_not_ready", worker="stt_parser")
             self._whisper_model = None
-            self.backend_name = "offline_fixture"
+            self.backend_name = "model_not_ready"
             return False
 
-    def load_model(self, model_size: str = "base") -> dict[str, Any]:
-        self.model_size = model_size if model_size in ("base", "small", "tiny") else "base"
+    def load_model(self, model_size: str = "small") -> dict[str, Any]:
+        self.model_size = model_size if model_size in ("tiny", "base", "small", "medium") else "small"
         loaded = self._try_load_whisper()
         return {
             "model": self.model_size,
@@ -244,6 +251,7 @@ class OfflineTranscriber:
                 language=language_hint,
                 beam_size=1 if is_interim else 3,
                 vad_filter=False,
+                condition_on_previous_text=False,
             )
             seg_list = list(segments)
             text = " ".join(s.text.strip() for s in seg_list if getattr(s, "text", "").strip())
@@ -256,29 +264,31 @@ class OfflineTranscriber:
                 text, lang, duration_s, avg_nsp, self.backend_name, is_interim
             )
 
-        # Deterministic offline acoustic/fixture fallback
+        # Explicit fixture text (unit tests / WAV sidecar metadata only)
+        if fixture_text:
+            return self._apply_no_speech_filter(
+                fixture_text.strip(),
+                language_hint or "id",
+                duration_s,
+                0.08,
+                "fixture_text",
+                is_interim,
+            )
+
+        # Honest silence / no-model handling: NEVER return fake "cek status"!
         rms = float(np.sqrt(np.mean(arr * arr)))
         if rms < 0.004:
             return self._apply_no_speech_filter("", language_hint or "id", duration_s, 0.95, self.backend_name, is_interim)
 
-        # Detect non-speech pure broadband hiss (high ZCR, low tonal structure)
-        signs = np.signbit(arr)
-        zcr = float(np.mean(signs[1:] != signs[:-1])) if arr.size > 1 else 0.0
-        if zcr > 0.42 and fixture_text is None:
-            return self._apply_no_speech_filter("", language_hint or "id", duration_s, 0.86, self.backend_name, is_interim)
-
-        if fixture_text:
-            text = fixture_text.strip()
-        else:
-            # Acoustic energy envelope fallback keeps deterministic non-empty transcript for voiced audio
-            text = "cek status" if not is_interim else "cek..."
-        return self._apply_no_speech_filter(
-            text,
-            language_hint or "id",
-            duration_s,
-            0.08,
-            self.backend_name,
-            is_interim,
+        return TranscriptResult(
+            text="",
+            language=language_hint or "id",
+            duration_s=duration_s,
+            no_speech_prob=1.0,
+            dropped=True,
+            backend="model_not_ready",
+            is_interim=is_interim,
+            error="Model STT lokal belum terunduh. Unduh Faster-Whisper di Onboarding atau Pengaturan.",
         )
 
     def transcribe_wav(self, path: str | Path, language_hint: str | None = None) -> TranscriptResult:
@@ -310,14 +320,47 @@ class SharedMicCapture:
         on_frame: Callable[[np.ndarray], None],
         sample_rate: int = 16000,
         frame_samples: int = 512,
+        device_index: int | None = None,
     ) -> None:
         self._on_frame = on_frame
         self._sample_rate = sample_rate
         self._frame_samples = frame_samples
+        self._device_index = device_index
         self._stream: Any = None
         self._lock = threading.Lock()
         self.active = False
         self.fallback_mode = False
+        self.device_name: str = ""
+
+    def list_input_devices(self) -> list[dict[str, Any]]:
+        try:
+            import sounddevice as sd  # type: ignore[import-not-found]
+
+            default_idx = sd.default.device[0]
+            devices = []
+            for idx, info in enumerate(sd.query_devices()):
+                if int(info.get("max_input_channels", 0)) > 0:
+                    devices.append(
+                        {
+                            "index": int(idx),
+                            "name": str(info.get("name", f"Microphone {idx}")),
+                            "channels": int(info.get("max_input_channels", 1)),
+                            "is_default": idx == default_idx,
+                            "selected": (idx == self._device_index) if self._device_index is not None else (idx == default_idx),
+                        }
+                    )
+            return devices
+        except Exception as exc:  # noqa: BLE001
+            log_stderr(f"Failed listing audio input devices: {exc}", worker="stt_parser")
+            return []
+
+    def set_device(self, device_index: int | None) -> dict[str, Any]:
+        self._device_index = device_index
+        was_active = self.active
+        if was_active:
+            self.stop()
+            self.start()
+        return {"device_index": self._device_index, "active": self.active}
 
     def start(self) -> bool:
         with self._lock:
@@ -329,16 +372,18 @@ class SharedMicCapture:
             try:
                 import sounddevice as sd  # type: ignore[import-not-found]
 
-                default_idx = sd.default.device[0]
-                if default_idx is None or default_idx < 0:
+                target_idx = self._device_index if self._device_index is not None else sd.default.device[0]
+                if target_idx is None or target_idx < 0:
                     raise RuntimeError("No default input microphone")
+                dev_info = sd.query_devices(target_idx)
+                self.device_name = str(dev_info.get("name", f"Device {target_idx}"))
 
                 def callback(indata, frames, time_info, status):  # noqa: ARG001
                     mono = np.asarray(indata[:, 0], dtype=np.float32).copy()
                     self._on_frame(mono)
 
                 self._stream = sd.InputStream(
-                    device=default_idx,
+                    device=target_idx,
                     samplerate=self._sample_rate,
                     channels=1,
                     dtype="float32",

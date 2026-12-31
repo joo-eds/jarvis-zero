@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 
@@ -54,11 +54,11 @@ pub fn summon_hud(app: &AppHandle, state: &AppState, reason: &str) {
         *state.prev_hwnd.lock().unwrap() = hwnd;
 
         if let Some(rect) = get_cursor_monitor_work_area() {
-            let w = 1140;
-            let h = 720;
-            let pos_x = rect.x + (rect.width - w).max(0) / 2;
-            let pos_y = rect.y + (rect.height - h).max(0) / 2;
-            let _ = win.set_position(PhysicalPosition::new(pos_x, pos_y));
+            // v2.0 Full-Screen Display with 70% dark translucent overlay over cursor monitor
+            let w = rect.width.max(900) as u32;
+            let h = rect.height.max(580) as u32;
+            let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
+            let _ = win.set_size(PhysicalSize::new(w, h));
         }
         let _ = win.show();
         let _ = win.set_focus();
@@ -515,6 +515,34 @@ pub fn get_vault_cards(
         .list_vault_cards(limit.unwrap_or(12))
         .map_err(|e| e.to_string())?;
     Ok(cards)
+}
+
+#[tauri::command]
+pub fn open_local_path(path: String) -> Result<bool, String> {
+    let clean = path.trim();
+    if clean.is_empty() {
+        return Err("Path kosong.".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if clean.starts_with("http://") || clean.starts_with("https://") {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", clean])
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+        std::process::Command::new("explorer")
+            .arg(clean)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = clean;
+        Ok(false)
+    }
 }
 
 #[tauri::command]

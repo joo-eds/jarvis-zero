@@ -81,24 +81,36 @@ APP_ALIASES: dict[str, str] = {
     "google chrome": "chrome",
     "browser": "chrome",
     "edge": "msedge",
+    "microsoft edge": "msedge",
     "firefox": "firefox",
     "vscode": "code",
     "vs code": "code",
+    "visual studio code": "code",
     "code": "code",
+    "cursor": "cursor",
     "notepad": "notepad",
     "explorer": "explorer",
     "file explorer": "explorer",
     "terminal": "wt",
+    "windows terminal": "wt",
     "powershell": "powershell",
     "cmd": "cmd",
     "spotify": "spotify",
     "whatsapp": "whatsapp",
     "discord": "discord",
+    "telegram": "telegram",
     "word": "winword",
+    "microsoft word": "winword",
     "excel": "excel",
+    "microsoft excel": "excel",
+    "powerpoint": "powerpnt",
     "kalkulator": "calc",
     "calculator": "calc",
     "calc": "calc",
+    "paint": "mspaint",
+    "settings": "ms-settings:",
+    "pengaturan windows": "ms-settings:",
+    "task manager": "taskmgr",
 }
 
 FILE_EXT_PATTERN = r"(?:txt|md|pdf|docx|doc|csv|xlsx|xls|json|py|rs|ts|js|sh|ps1|bat|cmd|yml|yaml|toml|png|jpg|jpeg|wav|log)"
@@ -136,6 +148,9 @@ SLOT_PROMPTS: dict[tuple[str, str], str] = {
     ("select_card", "ordinal"): "Kartu nomor berapa yang ingin dibuka?",
     ("pin_card", "ordinal"): "Kartu nomor berapa yang ingin di-pin?",
     ("dev_run_script", "path"): "Path skrip apa yang ingin dijalankan?",
+    ("app_open", "app"): "Aplikasi apa yang ingin dibuka?",
+    ("app_close", "app"): "Aplikasi apa yang ingin ditutup?",
+    ("calc_eval", "expression"): "Ekspresi matematika apa yang ingin dihitung?",
 }
 
 GENERIC_SLOT_PROMPTS: dict[str, str] = {
@@ -382,12 +397,109 @@ class SlotExtractor:
         if m_num:
             slots["number"] = int(m_num.group(1))
 
-        # App alias
-        lower = raw.lower()
+        # App alias (with colloquial phonetic repair)
+        from workers.stt_parser.normalizer import repair_whisper_text
+        from workers.stt_parser.semantic_nlu import detect_math_expression
+
+        repaired_lower = repair_whisper_text(raw).lower()
         for alias, target in sorted(APP_ALIASES.items(), key=lambda kv: -len(kv[0])):
-            if re.search(rf"\b{re.escape(alias)}\b", lower):
+            if re.search(rf"\b{re.escape(alias)}\b", repaired_lower):
                 slots["app"] = target
+                slots["app_label"] = alias
                 break
+        if "app" not in slots and intent in ("app_open", "app_close"):
+            m_app = re.search(
+                r"\b(?:buka(?:kan|in)?|open|launch|start|tutup(?:in)?|close|matikan|matiin|hentikan|quit)\s+(?:aplikasi\s+|app\s+)?([a-zA-Z0-9._ -]{2,32})",
+                repaired_lower,
+            )
+            if m_app:
+                cand_app = re.sub(r"\s+(?:dong|deh|sih|ya|please|sekarang|dulu|tadi)$", "", m_app.group(1).strip())
+                if cand_app:
+                    slots["app"] = cand_app
+                    slots["app_label"] = cand_app
+
+        # Volume & brightness slots
+        if intent == "win_volume" or "volume" in repaired_lower or "suara" in repaired_lower:
+            if re.search(r"\b(?:unmute|nyalakan\s+suara|nyalain\s+suara|hidupkan\s+suara)\b", repaired_lower):
+                slots["volume_action"] = "unmute"
+            elif re.search(r"\b(?:mute|bisu(?:in)?|senyap(?:in)?|silent|matikan\s+suara|matiin\s+suara)\b", repaired_lower):
+                slots["volume_action"] = "mute"
+            elif re.search(r"\b(?:turun(?:kan|in)?|kecil(?:in|kan)|pelan(?:in)?|kurang(?:in)?|rendah(?:in)?|down|lower)\b", repaired_lower):
+                step = int(m_num.group(1)) if m_num else (25 if re.search(r"\b(?:banyak|banget|drastis)\b", repaired_lower) else 10)
+                slots["volume_action"] = "delta"
+                slots["volume_delta"] = -step
+            elif re.search(r"\b(?:naik(?:kan|in)?|gede(?:in)?|kenceng(?:in|kan)?|besar(?:in)?|keras(?:in)?|up|raise)\b", repaired_lower):
+                step = int(m_num.group(1)) if m_num else (25 if re.search(r"\b(?:banyak|banget|drastis)\b", repaired_lower) else 10)
+                slots["volume_action"] = "delta"
+                slots["volume_delta"] = step
+            elif m_num:
+                slots["volume_action"] = "set"
+                slots["volume_target"] = max(0, min(100, int(m_num.group(1))))
+
+        if intent == "win_brightness" or "kecerahan" in repaired_lower or "brightness" in repaired_lower or "redup" in repaired_lower or "gelapin" in repaired_lower or "terangin" in repaired_lower:
+            if re.search(r"\b(?:turun(?:kan|in)?|redup(?:in|kan)?|gelap(?:in|kan)?|kurang(?:in)?|lower|down)\b", repaired_lower):
+                step = int(m_num.group(1)) if m_num else (25 if "banyak" in repaired_lower else 15)
+                slots["brightness_action"] = "delta"
+                slots["brightness_delta"] = -step
+            elif re.search(r"\b(?:naik(?:kan|in)?|terang(?:in|kan)?|cerah(?:in|kan)?|up|raise|increase)\b", repaired_lower):
+                step = int(m_num.group(1)) if m_num else (25 if "banyak" in repaired_lower else 15)
+                slots["brightness_action"] = "delta"
+                slots["brightness_delta"] = step
+            elif m_num:
+                slots["brightness_action"] = "set"
+                slots["brightness_target"] = max(5, min(100, int(m_num.group(1))))
+
+        # Media slots
+        if intent == "win_media":
+            if re.search(r"\b(?:next|selanjutnya|berikutnya|skip)\b", repaired_lower):
+                slots["media_action"] = "next"
+            elif re.search(r"\b(?:prev|previous|sebelumnya|mundur)\b", repaired_lower):
+                slots["media_action"] = "prev"
+            else:
+                slots["media_action"] = "play_pause"
+
+        # Window control slots
+        if intent == "win_window":
+            if re.search(r"\b(?:kiri|left)\b", repaired_lower):
+                slots["window_action"] = "snap_left"
+            elif re.search(r"\b(?:kanan|right)\b", repaired_lower):
+                slots["window_action"] = "snap_right"
+            elif re.search(r"\b(?:minimize|desktop|bersihkan\s+layar)\b", repaired_lower):
+                slots["window_action"] = "minimize_all"
+            elif re.search(r"\b(?:maximize|perbesar|full\s+screen)\b", repaired_lower):
+                slots["window_action"] = "maximize"
+            elif re.search(r"\b(?:tutup|close)\b", repaired_lower):
+                slots["window_action"] = "close_active"
+
+        # Math expression slot
+        math_expr = detect_math_expression(raw)
+        if math_expr:
+            slots["expression"] = math_expr
+
+        # Timer seconds slot
+        m_timer = re.search(r"\b(\d+)\s*(detik|second|seconds|sec|menit|minute|minutes|min|jam|hour|hours|hr)\b", repaired_lower)
+        if m_timer and intent in (None, "timer_set"):
+            val = max(1, int(m_timer.group(1)))
+            unit = m_timer.group(2)
+            if unit.startswith(("detik", "sec")):
+                slots["timer_seconds"] = val
+            elif unit.startswith(("menit", "min")):
+                slots["timer_seconds"] = val * 60
+            else:
+                slots["timer_seconds"] = val * 3600
+
+        # Routine trigger / name
+        if intent == "routine_run":
+            m_mode = re.search(r"\b(?:mode|routine|rutinitas)\s+([a-zA-Z0-9 _-]+)", repaired_lower)
+            if m_mode:
+                slots["routine_name"] = m_mode.group(0).strip()
+        if intent == "routine_create":
+            m_rc = re.search(
+                r"(?:kalau|jika)\s+(?:aku|saya|gue)\s+bilang\s+([^,]+?)\s*(?:,| maka | lalu | terus | buka )",
+                repaired_lower,
+            )
+            if m_rc:
+                slots["routine_name"] = m_rc.group(1).strip()
 
         # Natural time/date
         due_at, recurrence, text_no_time = self.extract_time(raw, now_utc=now_utc)

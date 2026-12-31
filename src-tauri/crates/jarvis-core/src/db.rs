@@ -308,6 +308,39 @@ impl JarvisDb {
                 payload_json TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
+
+            -- v2.0: Self-learning NLU corrections, personal memory, and simple Routines
+            CREATE TABLE IF NOT EXISTS nlu_corrections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                phrase TEXT NOT NULL UNIQUE,
+                normalized_phrase TEXT NOT NULL,
+                target_intent TEXT NOT NULL,
+                target_slots_json TEXT NOT NULL DEFAULT '{}',
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS user_memory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL UNIQUE,
+                category TEXT NOT NULL DEFAULT 'preference',
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS routines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                trigger_phrase TEXT NOT NULL DEFAULT '',
+                trigger_type TEXT NOT NULL DEFAULT 'voice',
+                trigger_config_json TEXT NOT NULL DEFAULT '{}',
+                steps_json TEXT NOT NULL DEFAULT '[]',
+                icon TEXT NOT NULL DEFAULT 'zap',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_run_at TEXT,
+                last_run_summary TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
             ",
         )?;
         Ok(())

@@ -14,7 +14,10 @@ from typing import Any
 import numpy as np
 
 from workers.common.rpc import log_stderr
+from workers.stt_parser.normalizer import normalize_colloquial, phonetic_fold, repair_whisper_text
+from workers.stt_parser.semantic_nlu import CorrectionMemory, OnnxSemanticMatcher, detect_math_expression
 from workers.stt_parser.slots import SlotExtractor
+from workers.stt_parser.tool_registry import UnifiedToolRegistry
 
 DATASET_PATH = Path(__file__).resolve().parent / "intents_dataset.json"
 DISAMBIGUATE_THRESHOLD = 0.65
@@ -116,8 +119,23 @@ class RegexRuleEngine:
             # Phase 1 HUD control & Undo
             (re.compile(r"^(?:tutup(?:\s+jarvis)?|tidur|selesai|diam|dismiss|close\s+jarvis|go\s+to\s+sleep|hide\s+window|stop\s+listening)$", re.I), "dismiss", 0.99),
             (re.compile(r"^(?:undo(?:\s+last\s+action)?|batalin(?:\s+tadi)?|batalkan(?:\s+(?:aksi\s+terakhir|barusan))?|kembalikan\s+yang\s+tadi|balikin\s+tadi|urungkan|revert(?:\s+last\s+command)?)$", re.I), "undo", 0.99),
+
+            # v2.0 Routine Creation from Natural Language (must precede app_open/focus_start)
+            (re.compile(r"\b(?:(?:kalau|jika)\s+(?:aku|saya|gue)\s+bilang\s+.+(?:buka|atur|mulai|buat|volume|fokus)|buat\s+(?:routine|rutinitas)\s+.+(?:buka|atur|mulai|volume|fokus))\b", re.I), "routine_create", 0.98),
+            (re.compile(r"\b(?:aktifkan|jalankan|mulai|run)\s+(?:mode|routine|rutinitas)\s+(?:kerja|belajar|presentasi|istirahat|santai|ngoding|pagi|malam)\b|^(?:mode\s+(?:kerja|belajar|presentasi|istirahat|santai|ngoding))$", re.I), "routine_run", 0.96),
+
             (re.compile(r"\b(?:pilih|buka|select|open|pick|choose)\s+(?:kartu|card|hasil|option|pilihan)?\s*(?:nomor|no\.?|number|yang)?\s*(?:1|2|3|4|5|satu|dua|tiga|empat|lima|pertama|kedua|ketiga|first|second|third)\b", re.I), "select_card", 0.96),
             (re.compile(r"\b(?:pin|sematkan|tempel|jadikan\s+sticky)\s+(?:kartu|card|hasil)?\s*(?:nomor|no\.?|number|yang)?\s*(?:1|2|3|4|5|satu|dua|tiga|empat|lima|pertama|kedua|ketiga|first|second|third)\b", re.I), "pin_card", 0.96),
+
+            # v2.0 Core Everyday OS, Time, SysInfo, Timer, Window, Media, Volume, Brightness
+            (re.compile(r"\b(?:jam\s+berapa|sekarang\s+jam|pukul\s+berapa|tanggal\s+berapa|hari\s+(?:ini\s+)?apa|what\s+time\s+is\s+it|what\s+date\s+is\s+(?:it|today)|current\s+time)\b", re.I), "time_now", 0.98),
+            (re.compile(r"\b(?:cek\s+baterai|sisa\s+baterai|status\s+baterai|battery\s+status|check\s+battery|cek\s+(?:cpu|ram|memori)|status\s+(?:sistem|laptop|pc|komputer)|system\s+(?:status|info)|kondisi\s+laptop|info\s+pc)\b", re.I), "sys_info", 0.97),
+            (re.compile(r"\b(?:(?:set|pasang|buat|mulai|start)\s+(?:a\s+)?timer|hitung\s+mundur|^timer\s+\d+)\b", re.I), "timer_set", 0.97),
+            (re.compile(r"\b(?:(?:snap|geser|taruh|pindah)\s+jendela|maximize\s+jendela|perbesar\s+jendela|minimize\s+semua|tampilkan\s+desktop|bersihkan\s+layar\s+desktop|tutup\s+jendela\s+(?:ini|aktif)|close\s+active\s+window|snap\s+(?:left|right))\b", re.I), "win_window", 0.97),
+            (re.compile(r"\b(?:pause|jeda|next\s+track|lagu\s+berikutnya|previous\s+song|lagu\s+sebelumnya|now\s+playing|volume\s+spotify|atur\s+volume\s+spotify|stop\s+lagu)\s+spotify\b|\bspotify\s+(?:pause|next|prev|volume)\b", re.I), "spotify_control", 0.98),
+            (re.compile(r"\b(?:pause|jeda|lanjutkan|skip|next|prev|previous)\s+(?:musik|lagu|video|media|track|song)\b|\b(?:lagu\s+(?:selanjutnya|berikutnya|sebelumnya)|play\s+pause)\b", re.I), "win_media", 0.96),
+            (re.compile(r"\b(?:(?:atur|set|naikkan|turunkan|mute|unmute)\s+volume|volume\s+\d+|volume\s+(?:up|down|naik|turun|sedikit|banyak)|bisuin\s+suara|senyapin)\b", re.I), "win_volume", 0.97),
+            (re.compile(r"\b(?:(?:atur|set|naikkan|turunkan)\s+(?:kecerahan|brightness)|(?:kecerahan|brightness)\s+\d+|redup(?:in|kan)\s+layar|gelap(?:in|kan)\s+layar|terang(?:in|kan)\s+layar)\b", re.I), "win_brightness", 0.97),
 
             # Phase 3 Vision & Productivity
             (re.compile(r"\b(?:baca\s+(?:teks\s+(?:di|dari)\s+)?(?:layar|gambar|screenshot|[^\s]+\.(?:png|jpg|jpeg))|ekstrak\s+teks\s+dari|ocr\s+(?:layar|screen|this\s+region)|read\s+screen(?:\s+text)?|extract\s+text\s+from\s+(?:screen|screenshot))\b", re.I), "ocr_screen", 0.97),
@@ -172,10 +190,14 @@ class RegexRuleEngine:
             (re.compile(r"\b(?:cari\s+(?:video\s+)?(?:di\s+)?youtube|youtube\s+search|search\s+youtube|find\s+youtube\s+video)\b", re.I), "youtube_search", 0.96),
             (re.compile(r"\b(?:statistik\s+csv|csv\s+statistics|pretty\s+print\s+json|validasi\s+json|diff\s+two\s+texts|bandingkan\s+dua\s+teks|hash\s+sha256|file\s+checksum|word\s+count)\b", re.I), "analytics_stats", 0.95),
             (re.compile(r"\b(?:jalankan|execute|run|buat|create|list)\s+macro\b|\baktifkan\s+mode\s+(?:kerja|belajar)\b", re.I), "macro_run", 0.95),
-            (re.compile(r"\b(?:tidurkan\s+(?:laptop|komputer|pc|windows)|sleep\s+(?:laptop|computer|pc|windows)|mode\s+tidur\s+windows|naikkan\s+volume|turunkan\s+volume|set\s+system\s+volume|lock\s+workstation|kunci\s+layar\s+windows|buka\s+aplikasi|open\s+notepad|check\s+battery\s+status)\b", re.I), "win_control", 0.96),
+            (re.compile(r"\b(?:tidurkan\s+(?:laptop|komputer|pc|windows)|sleep\s+(?:laptop|computer|pc|windows)|mode\s+tidur\s+windows|naikkan\s+volume|turunkan\s+volume|set\s+system\s+volume|lock\s+workstation|kunci\s+layar\s+windows)\b", re.I), "win_control", 0.96),
+
+            # v2.0 App open/close (after specific views/folders/web/gdocs rules so they don't shadow)
+            (re.compile(r"\b(?:buka|open|launch|start)\s+(?:aplikasi\s+|app\s+)?(?:chrome|google\s+chrome|edge|firefox|vscode|vs\s+code|cursor|notepad|explorer|file\s+explorer|terminal|powershell|cmd|spotify|whatsapp|discord|telegram|word|excel|powerpoint|kalkulator|calculator|calc|paint|task\s+manager)\b", re.I), "app_open", 0.96),
+            (re.compile(r"\b(?:tutup|close|matikan|hentikan|quit)\s+(?:aplikasi\s+|app\s+)?(?:chrome|google\s+chrome|edge|firefox|vscode|vs\s+code|cursor|notepad|explorer|terminal|powershell|cmd|spotify|whatsapp|discord|telegram|word|excel|powerpoint|kalkulator|calculator|calc|paint)\b", re.I), "app_close", 0.96),
 
             (re.compile(r"^(?:bantuan|help|jarvis\s+bisa\s+apa\s+saja|what\s+can\s+you\s+do|list\s+commands|daftar\s+perintah\s+suara)$", re.I), "help", 0.98),
-            (re.compile(r"\b(?:buka\s+(?:pengaturan|tab\s+workers|halaman\s+knowledge|halaman\s+automation|kalibrasi)|open\s+settings|go\s+to\s+devtools|show\s+clap\s+trainer|switch\s+to\s+command\s+deck)\b", re.I), "open_view", 0.95),
+            (re.compile(r"\b(?:buka\s+(?:pengaturan|tab\s+workers|halaman\s+knowledge|halaman\s+automation|kalibrasi|perpustakaan|menu\s+otomasi|latih\s+tepukan)|open\s+settings|go\s+to\s+devtools|show\s+clap\s+trainer|switch\s+to\s+command\s+deck)\b", re.I), "open_view", 0.95),
         ]
 
     def match(self, text: str) -> tuple[str, float] | None:
@@ -411,36 +433,59 @@ class ThreeLayerParser:
         dataset_path: Path | None = None,
         disambiguate_threshold: float = DISAMBIGUATE_THRESHOLD,
         fuzzy_threshold: float = FUZZY_THRESHOLD,
+        db_path: Path | None = None,
+        models_dir: Path | None = None,
+        skills_dir: Path | None = None,
     ) -> None:
         self.dataset_path = dataset_path or DATASET_PATH
         self.disambiguate_threshold = float(disambiguate_threshold)
         self.fuzzy_threshold = float(fuzzy_threshold)
+        self.corrections = CorrectionMemory(db_path=db_path)
+        self.registry = UnifiedToolRegistry(skills_dir=skills_dir)
+        self.onnx_matcher = OnnxSemanticMatcher(models_dir=models_dir)
 
         raw = json.loads(self.dataset_path.read_text(encoding="utf-8"))
         self.intent_meta: dict[str, dict[str, Any]] = {}
         phrases: list[tuple[str, str]] = []
         required_slots_map: dict[str, list[str]] = {}
 
-        for entry in raw.get("intents", []):
+        for entry in list(raw.get("intents", [])) + self.registry.as_dataset_entries():
             intent = str(entry["intent"])
-            self.intent_meta[intent] = {
-                "label": str(entry.get("label", intent)),
-                "example_command": str(entry.get("example_command", "")),
-                "required_slots": list(entry.get("required_slots", [])),
-            }
+            if intent not in self.intent_meta:
+                self.intent_meta[intent] = {
+                    "label": str(entry.get("label", intent)),
+                    "example_command": str(entry.get("example_command", "")),
+                    "required_slots": list(entry.get("required_slots", [])),
+                }
             required_slots_map[intent] = list(entry.get("required_slots", []))
             for ex in entry.get("examples", []):
                 phrases.append((str(ex), intent))
+        phrases.extend(self.registry.all_skill_phrases())
+
+        # Include normalized + phonetic variants in fuzzy matcher for Whisper typo tolerance
+        expanded_phrases: list[tuple[str, str]] = []
+        seen_pf: set[tuple[str, str]] = set()
+        for p, intent in phrases:
+            expanded_phrases.append((p, intent))
+            norm = normalize_colloquial(p)
+            if norm and (norm, intent) not in seen_pf:
+                seen_pf.add((norm, intent))
+                expanded_phrases.append((norm, intent))
+            pf = phonetic_fold(p)
+            if pf and (pf, intent) not in seen_pf:
+                seen_pf.add((pf, intent))
+                expanded_phrases.append((pf, intent))
 
         self.regex_engine = RegexRuleEngine()
-        self.fuzzy_matcher = FuzzyMatcher(phrases, threshold=self.fuzzy_threshold)
+        self.fuzzy_matcher = FuzzyMatcher(expanded_phrases, threshold=self.fuzzy_threshold)
         self.classifier = TfIdfLogRegClassifier()
         fit_ms = self.classifier.fit(phrases)
+        self.onnx_matcher.load_if_available(phrases)
         self.slot_extractor = SlotExtractor(required_slots_map=required_slots_map)
         self._last_top_3: list[dict[str, Any]] = []
         log_stderr(
             f"ThreeLayerParser ready ({len(self.intent_meta)} intents, {len(phrases)} examples, "
-            f"fit={fit_ms:.1f}ms, backend={self.classifier.backend_name})",
+            f"fit={fit_ms:.1f}ms, backend={self.classifier.backend_name}, onnx={self.onnx_matcher.ready})",
             worker="stt_parser",
         )
 
@@ -488,23 +533,62 @@ class ThreeLayerParser:
                 latency_ms=latency,
             )
 
-        # Layer 1: Exact regex rules
-        l1 = self.regex_engine.match(raw)
+        # Layer 0: Self-learning correction memory (user taught JARVIS this phrase)
+        learned = self.corrections.lookup(raw)
+        if learned is not None:
+            intent = str(learned["target_intent"])
+            conf = 0.98
+            layer = "learned_memory"
+            ranked = [(intent, conf)]
+            slots = self.slot_extractor.extract_slots(raw, intent=intent, **slot_kwargs)
+            if isinstance(learned.get("target_slots"), dict):
+                slots = {**slots, **learned["target_slots"]}
+            missing_slots, slot_prompt = self.slot_extractor.validate_slots(intent, slots)
+            latency = (time.perf_counter() - t0) * 1000.0
+            meta = self.intent_meta.get(intent, {})
+            return ParseResult(
+                intent=intent,
+                label=str(meta.get("label", intent)),
+                confidence=conf,
+                layer=layer,
+                slots=slots,
+                missing_slots=missing_slots,
+                slot_prompt=slot_prompt,
+                disambiguate=False,
+                top_3=[],
+                raw_text=raw,
+                latency_ms=latency,
+            )
+
+        repaired = repair_whisper_text(raw)
+        norm = normalize_colloquial(raw)
+        pf = phonetic_fold(raw)
+
+        # Layer 1: Exact regex rules (on raw, repaired, and colloquial-normalized forms)
+        l1 = self.regex_engine.match(raw) or self.regex_engine.match(repaired) or self.regex_engine.match(norm)
+        if l1 is None and detect_math_expression(raw) is not None:
+            l1 = ("calc_eval", 0.96)
         if l1 is not None:
             intent, conf = l1
             layer = "regex"
             ranked = [(intent, conf)]
         else:
-            # Layer 2: Fuzzy matching
-            fuzzy_ranked = self.fuzzy_matcher.match(raw)
+            # Layer 2: Phonetic + colloquial fuzzy matching
+            fuzzy_ranked = self.fuzzy_matcher.match(norm) or self.fuzzy_matcher.match(pf) or self.fuzzy_matcher.match(raw)
             if fuzzy_ranked and fuzzy_ranked[0][1] >= self.fuzzy_threshold:
                 intent = fuzzy_ranked[0][0]
                 conf = min(0.95, fuzzy_ranked[0][1] / 100.0)
                 layer = "fuzzy"
                 ranked = [(i, min(0.95, s / 100.0)) for i, s in fuzzy_ranked[:3]]
+            elif self.onnx_matcher.ready:
+                # Layer 3a: Multilingual ONNX semantic sentence embeddings
+                sem_ranked = self.onnx_matcher.rank(norm or raw, top_k=3)
+                intent, conf = sem_ranked[0]
+                layer = "onnx_semantic"
+                ranked = sem_ranked
             else:
-                # Layer 3: TF-IDF + Logistic Regression
-                clf_ranked = self.classifier.predict_proba(raw)
+                # Layer 3b: Pure-NumPy TF-IDF + Softmax Logistic Regression
+                clf_ranked = self.classifier.predict_proba(norm or raw)
                 intent, conf = clf_ranked[0]
                 layer = "tfidf_logreg"
                 ranked = clf_ranked[:3]

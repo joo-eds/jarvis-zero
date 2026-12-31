@@ -372,6 +372,8 @@ class CommandDispatcher:
                 card_type = "qr"
             elif is_knowledge:
                 card_type = "knowledge"
+            elif cat == "info" or item.get("card_type") == "info":
+                card_type = "info"
             elif cat in vault_categories or has_file_path:
                 card_type = "vault"
             else:
@@ -384,6 +386,22 @@ class CommandDispatcher:
                 or item.get("url")
                 or ""
             )
+            ext = Path(resolved_path).suffix.lower() if resolved_path and "://" not in resolved_path else ""
+            if item.get("card_kind"):
+                card_kind = str(item["card_kind"])
+            elif card_type == "info":
+                card_kind = "info"
+            elif card_type in ("web", "youtube"):
+                card_kind = "media"
+            elif bool(item.get("is_dir")) or cat in ("folder", "vault"):
+                card_kind = "folder"
+            elif cat in ("screenshot", "image") or ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                card_kind = "image"
+            elif has_file_path or card_type == "knowledge":
+                card_kind = "document"
+            else:
+                card_kind = "action"
+
             resolved_title = str(
                 item.get("title")
                 or item.get("heading")
@@ -405,6 +423,8 @@ class CommandDispatcher:
                 "updated_at": str(item.get("updated_at") or item.get("indexed_at") or item.get("created_at") or now),
                 "pinned": bool(item.get("pinned", False)),
                 "card_type": card_type,
+                "card_kind": card_kind,
+                "extension": ext,
             }
             normalized_all.append(norm)
             if card_type != "vault":
@@ -562,15 +582,36 @@ class CommandDispatcher:
                     "cards_context": cards_context,
                 }
                 ms = int((time.perf_counter() - t0) * 1000)
+                fallback_cards = [
+                    {
+                        "id": "fb-web",
+                        "title": f"Cari \"{raw_cmd}\" di Web",
+                        "subtitle": "Jalankan pencarian web cepat",
+                        "category": "action",
+                        "card_type": "result",
+                        "card_kind": "action",
+                        "command": f"cari di web {raw_cmd}",
+                    },
+                    {
+                        "id": "fb-note",
+                        "title": "Simpan sebagai Catatan Cepat",
+                        "subtitle": raw_cmd[:70],
+                        "category": "action",
+                        "card_type": "result",
+                        "card_kind": "document",
+                        "command": f"buat catatan {raw_cmd}",
+                    },
+                ]
                 return self._build_result(
                     action="disambiguate",
-                    message="Perintah kurang yakin. Pilih maksud yang tepat:",
+                    message="Aku kurang yakin maksudnya. Pilih yang paling dekat:",
                     status="disambiguate",
                     duration_ms=ms,
                     prev_hwnd=prev_hwnd,
                     chained=chained,
                     steps=steps,
                     top_3=top_3,
+                    cards=fallback_cards,
                 )
 
         # 4.5. Chained-step context inheritance (e.g., "buat catatan rapat terus ingatkan saya 20 menit lagi")
@@ -1670,14 +1711,14 @@ class CommandDispatcher:
             return self._execute_skill_intent(raw_text, skill_id, cmd_intent, slots)
 
         if intent == "open_view":
-            view = "deck"
+            view = "stage"
             if any(k in lower for k in ("pengaturan", "settings")):
                 view = "settings"
             elif "worker" in lower or "log" in lower:
                 view = "workers"
-            elif "knowledge" in lower:
+            elif "knowledge" in lower or "perpustakaan" in lower or "library" in lower:
                 view = "knowledge"
-            elif "automation" in lower or "fokus" in lower:
+            elif "automation" in lower or "otomasi" in lower or "fokus" in lower or "routine" in lower:
                 view = "automation"
             elif "devtool" in lower or "skill" in lower:
                 view = "devtools"
@@ -1685,19 +1726,255 @@ class CommandDispatcher:
                 view = "trainer"
             if self.navigate_cb is not None:
                 self.navigate_cb(view)
-            return {"action": f"navigate:{view}", "status": "ok", "message": f"Membuka halaman {view}."}
+            return {"action": f"navigate:{view}", "status": "ok", "message": f"Membuka {view}."}
+
+        # v2.0 Core Everyday OS, Media, Window, Time, SysInfo, Calc, Timer, Routines
+        if intent == "app_open":
+            app_target = str(slots.get("app") or slots.get("text") or "").strip()
+            app_label = str(slots.get("app_label") or app_target)
+            res = self._call_worker("productivity", "win.launch_app", {"target": app_target})
+            return {
+                "action": "app_open",
+                "status": "ok",
+                "message": f"Siap, {app_label} dibuka.",
+                "data": res,
+            }
+
+        if intent == "app_close":
+            app_target = str(slots.get("app") or slots.get("text") or "").strip()
+            app_label = str(slots.get("app_label") or app_target)
+            res = self._call_worker("productivity", "win.close_app", {"target": app_target, "confirmed": True})
+            if res.get("ok"):
+                return {"action": "app_close", "status": "ok", "message": f"{app_label} ditutup.", "data": res}
+            return {"action": "app_close", "status": "info", "message": f"{app_label} tidak sedang berjalan.", "data": res}
+
+        if intent == "win_volume":
+            v_act = str(slots.get("volume_action") or "")
+            if v_act == "mute":
+                res = self._call_worker("productivity", "win.set_mute", {"muted": True})
+                return {"action": "win_volume", "status": "ok", "message": "Suara dimute.", "data": res}
+            if v_act == "unmute":
+                res = self._call_worker("productivity", "win.set_mute", {"muted": False})
+                return {"action": "win_volume", "status": "ok", "message": "Suara dihidupkan kembali.", "data": res}
+            if v_act == "delta":
+                delta = int(slots.get("volume_delta", 0))
+                res = self._call_worker("productivity", "win.adjust_volume", {"delta": delta})
+                return {
+                    "action": "win_volume",
+                    "status": "ok",
+                    "message": f"Volume diubah menjadi {res.get('volume_percent', '?')}%.",
+                    "data": res,
+                }
+            target_pct = int(slots.get("volume_target", slots.get("number", 50)))
+            res = self._call_worker("productivity", "win.set_volume", {"percent": target_pct})
+            return {
+                "action": "win_volume",
+                "status": "ok",
+                "message": f"Volume diatur ke {res.get('volume_percent', target_pct)}%.",
+                "data": res,
+            }
+
+        if intent == "win_brightness":
+            b_act = str(slots.get("brightness_action") or "")
+            if b_act == "delta":
+                delta = int(slots.get("brightness_delta", 0))
+                res = self._call_worker("productivity", "win.adjust_brightness", {"delta": delta})
+                return {
+                    "action": "win_brightness",
+                    "status": "ok",
+                    "message": f"Kecerahan layar menjadi {res.get('brightness_percent', '?')}%.",
+                    "data": res,
+                }
+            target_pct = int(slots.get("brightness_target", slots.get("number", 70)))
+            res = self._call_worker("productivity", "win.set_brightness", {"percent": target_pct})
+            return {
+                "action": "win_brightness",
+                "status": "ok",
+                "message": f"Kecerahan layar diatur ke {res.get('brightness_percent', target_pct)}%.",
+                "data": res,
+            }
+
+        if intent == "win_media":
+            m_act = str(slots.get("media_action") or "play_pause")
+            res = self._call_worker("productivity", "win.media", {"action": m_act})
+            labels = {"next": "Lagu berikutnya.", "prev": "Lagu sebelumnya.", "play_pause": "Media di-toggle (play/pause)."}
+            return {"action": "win_media", "status": "ok", "message": labels.get(m_act, "Kontrol media dijalankan."), "data": res}
+
+        if intent == "win_window":
+            w_act = str(slots.get("window_action") or "maximize")
+            res = self._call_worker("productivity", "win.window", {"action": w_act, "prev_hwnd": prev_hwnd})
+            labels = {
+                "snap_left": "Jendela dirapikan ke kiri.",
+                "snap_right": "Jendela dirapikan ke kanan.",
+                "minimize_all": "Semua jendela diminimize.",
+                "maximize": "Jendela diperbesar.",
+                "close_active": "Jendela aktif ditutup.",
+            }
+            return {"action": "win_window", "status": "ok", "message": labels.get(w_act, "Jendela diatur."), "data": res}
+
+        if intent == "time_now":
+            from datetime import datetime
+
+            now = datetime.now()
+            days_id = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+            months_id = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
+            day_name = days_id[now.weekday()]
+            month_name = months_id[now.month - 1]
+            clock_str = now.strftime("%H:%M")
+            date_str = f"{day_name}, {now.day} {month_name} {now.year}"
+            return {
+                "action": "time_now",
+                "status": "ok",
+                "message": f"Sekarang pukul {clock_str} — {date_str}.",
+                "cards": [
+                    {
+                        "id": "clock-now",
+                        "title": clock_str,
+                        "subtitle": date_str,
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": {"clock": clock_str, "date": date_str},
+                    }
+                ],
+                "data": {"time": clock_str, "date": date_str},
+            }
+
+        if intent == "sys_info":
+            res = self._call_worker("productivity", "win.status", {})
+            batt = res.get("battery")
+            batt_txt = f"{batt['percent']:.0f}% ({'charging' if batt.get('power_plugged') else 'baterai'})" if batt else "Desktop / AC"
+            cpu = res.get("cpu_percent", 0)
+            mem = res.get("memory_percent", 0)
+            return {
+                "action": "sys_info",
+                "status": "ok",
+                "message": f"Baterai {batt_txt} · CPU {cpu:.0f}% · RAM {mem:.0f}%.",
+                "cards": [
+                    {
+                        "id": "sys-battery",
+                        "title": f"Baterai {batt_txt}",
+                        "subtitle": f"CPU {cpu:.0f}% · RAM {mem:.0f}%",
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": res,
+                    }
+                ],
+                "data": res,
+            }
+
+        if intent == "calc_eval":
+            expr = str(slots.get("expression") or _extract_skill_expression(raw_text) or "").strip()
+            out = self.plugin_manager.execute("quick_calc", "calc.eval", {"expression": expr})
+            inner = out.get("result") if isinstance(out.get("result"), dict) else out
+            val = inner.get("value")
+            if isinstance(val, float) and val.is_integer():
+                val_str = f"{int(val):,}".replace(",", ".")
+            else:
+                val_str = str(val)
+            return {
+                "action": "calc_eval",
+                "status": "ok",
+                "message": f"Hasilnya {val_str}.",
+                "cards": [
+                    {
+                        "id": "calc-result",
+                        "title": val_str,
+                        "subtitle": expr,
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": inner,
+                    }
+                ],
+                "data": out,
+            }
+
+        if intent == "timer_set":
+            secs = int(slots.get("timer_seconds") or (int(slots.get("number") or 5) * 60))
+            label = f"Timer {secs // 60} menit" if secs >= 60 and secs % 60 == 0 else f"Timer {secs} detik"
+            res = self._call_worker("productivity", "win.timer_start", {"label": label, "seconds": float(secs)})
+            return {
+                "action": "timer_set",
+                "status": "ok",
+                "message": f"Siap, {label} sudah berjalan.",
+                "data": res,
+            }
+
+        if intent == "routine_run":
+            r_name = str(slots.get("routine_name") or raw_text).strip()
+            res = self._call_worker("automation", "routines.run", {"name_or_phrase": r_name})
+            res = self._execute_queued_routine_steps(res)
+            return {
+                "action": "routine_run",
+                "status": "ok",
+                "message": str(res.get("summary") or f"Routine '{r_name}' dijalankan."),
+                "data": res,
+            }
+
+        if intent == "routine_create":
+            parsed_r = self._call_worker("automation", "routines.parse_text", {"text": raw_text})
+            saved = self._call_worker("automation", "routines.save", parsed_r)
+            step_cnt = len(saved.get("steps", []))
+            return {
+                "action": "routine_create",
+                "status": "ok",
+                "message": f"Routine '{saved.get('name')}' berhasil dibuat dengan {step_cnt} langkah.",
+                "data": saved,
+            }
 
         if intent == "help":
             return {
                 "action": "help",
                 "status": "ok",
-                "message": "Perintah tersedia: buat catatan, ingatkan saya, screenshot, baca layar, cari web, tanya second brain, mode fokus, git status, port aktif, jalankan skill, undo.",
+                "message": "Coba ucapkan: buka Chrome, kecilin suara dikit, jam berapa sekarang, cek baterai, hitung 25 kali 48, buat catatan, ingatkan besok, cari file, screenshot, atau aktifkan mode kerja.",
             }
 
         return {
             "action": f"unhandled:{intent}",
             "status": "info",
             "message": f"Intent '{intent}' dikenali tetapi belum memiliki handler.",
+        }
+
+    def _execute_queued_routine_steps(self, routine_res: dict[str, Any]) -> dict[str, Any]:
+        steps_exec = list(routine_res.get("steps_executed") or [])
+        if not steps_exec:
+            return routine_res
+        ok_count = 0
+        updated: list[dict[str, Any]] = []
+        for entry in steps_exec:
+            step = dict(entry.get("step") or {})
+            res = entry.get("result")
+            if isinstance(res, dict) and res.get("queued"):
+                stype = str(step.get("type") or "")
+                val = step.get("value")
+                try:
+                    if stype == "open_app":
+                        out = self._call_worker("productivity", "win.launch_app", {"target": str(val or "")})
+                    elif stype == "set_volume":
+                        out = self._call_worker("productivity", "win.set_volume", {"percent": int(val or 50)})
+                    elif stype == "create_note":
+                        out = self._call_worker("productivity", "note.create", {"title": str(val or "Catatan Routine"), "content": str(val or "")})
+                    elif stype == "run_command":
+                        out = self.execute(str(val or ""), confirmed=True, skip_tts=True)
+                    else:
+                        out = res
+                    updated.append({"step": step, "ok": True, "result": out})
+                    ok_count += 1
+                except Exception as exc:  # noqa: BLE001
+                    updated.append({"step": step, "ok": False, "error": str(exc)})
+            else:
+                updated.append(entry)
+                if entry.get("ok"):
+                    ok_count += 1
+        r_name = str((routine_res.get("routine") or {}).get("name") or "Routine")
+        return {
+            **routine_res,
+            "steps_executed": updated,
+            "ok_count": ok_count,
+            "total": len(updated),
+            "summary": f"{r_name} dijalankan — {ok_count}/{len(updated)} aksi berhasil.",
         }
 
     def _match_skill_by_phrase(
