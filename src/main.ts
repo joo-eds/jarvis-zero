@@ -524,24 +524,22 @@ async function executeCommand(
     const incomingCards = (res.cards ?? []) as unknown as RichCardItem[];
     activeCards = incomingCards.slice(0, 6);
     startTypewriter(res.message || "Selesai.");
-    // Refresh live timers / tasks / focus chips immediately when relevant commands execute
+    // Refresh live timers / tasks / focus chips before single render so delayed DOM swaps cannot swallow clicks
     if (res.action.startsWith("timer_")) {
-      void bridge.listTimers().then((tm) => {
+      const tm = await bridge.listTimers().catch(() => null);
+      if (tm) {
         activeTimers = tm as unknown as LiveTimerItem[];
         autoVm.activeTimers = activeTimers;
-        render();
-      }).catch(() => {});
+      }
     } else if (res.action.startsWith("task_")) {
-      void bridge.listTasks().then((tk) => {
+      const tk = await bridge.listTasks().catch(() => null);
+      if (tk) {
         tasksList = tk as unknown as TaskItem[];
         autoVm.tasks = tasksList;
-        render();
-      }).catch(() => {});
+      }
     } else if (res.action.startsWith("focus_")) {
-      void bridge.sendWorkerRpc<FocusState>("automation", "focus.status", {}).then((foc) => {
-        store.updateFocusState(foc);
-        render();
-      }).catch(() => {});
+      const foc = await bridge.sendWorkerRpc<FocusState>("automation", "focus.status", {}).catch(() => null);
+      if (foc) store.updateFocusState(foc);
     }
     render();
     scheduleAdaptivePostAction(res.action, activeCards.length > 0);
