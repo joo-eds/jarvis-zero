@@ -19,6 +19,8 @@ from workers.audio_wake.dsp import (
     rms_energy,
     to_db,
 )
+from workers.audio_wake.gestures import GestureConfig, GestureDetector, make_synthetic_snap
+from workers.audio_wake.speaker_id import SpeakerVerifier
 from workers.audio_wake.trainer import ClapTrainingSession
 from workers.common.paths import resolve_paths
 from workers.common.rpc import JsonRpcServer, log_stderr
@@ -27,7 +29,7 @@ from workers.common.rpc import JsonRpcServer, log_stderr
 class AudioWakeWorker:
     def __init__(self) -> None:
         self.paths = resolve_paths()
-        self.rpc = JsonRpcServer()
+        self.rpc = JsonRpcServer(worker_name="audio_wake")
         self._lock = threading.Lock()
         self.mic_muted = False
         self.fft_streaming = False
@@ -45,6 +47,11 @@ class AudioWakeWorker:
                 log_stderr(f"Failed to load clap_profile.json: {exc}")
 
         self.detector = ClapDetector(config=ClapConfig(), profile=profile)
+        self.gesture_detector = GestureDetector(config=GestureConfig())
+        self.speaker_verifier = SpeakerVerifier(
+            profile_path=self.paths.config_dir / "speaker_profile.json",
+            db_path=self.paths.jarvis_db,
+        )
         self.trainer = ClapTrainingSession(profile_path=self.paths.clap_profile)
         self.audio = AudioInputManager(on_frame=self._on_live_frame)
         self._register_handlers()
@@ -63,6 +70,13 @@ class AudioWakeWorker:
         self.rpc.register("trainer.finalize", self._handle_trainer_finalize)
         self.rpc.register("trainer.start_live_test", self._handle_trainer_live_test)
         self.rpc.register("trainer.cancel", self._handle_trainer_cancel)
+        self.rpc.register("speaker.enroll_sample", self._handle_speaker_enroll_sample)
+        self.rpc.register("speaker.finalize", self._handle_speaker_finalize)
+        self.rpc.register("speaker.verify", self._handle_speaker_verify)
+        self.rpc.register("speaker.get_status", self._handle_speaker_get_status)
+        self.rpc.register("gesture.configure", self._handle_gesture_configure)
+        self.rpc.register("audio.inject_test_triple_clap", self._handle_inject_triple_clap)
+        self.rpc.register("audio.inject_test_snap_pair", self._handle_inject_snap_pair)
         self.rpc.register("shutdown", self._handle_shutdown)
 
     def _next_sim_time(self, advance_s: float = 0.0) -> float:
@@ -105,9 +119,24 @@ class AudioWakeWorker:
                     payload = evt.to_dict()
                     self._last_event = payload
                     self.rpc.notify("clap.detected", payload)
+                    clap1_ts = evt.timestamp_s - (evt.interval_ms / 1000.0)
+                    self.gesture_detector.notify_double_clap(clap1_ts, evt.timestamp_s)
                     result_event = payload
                 else:
                     result_event = None
+
+                gesture_evt = self.gesture_detector.process_frame(
+                    arr,
+                    timestamp_s=timestamp_s,
+                    ambient_rms=self.detector.noise_floor.ambient_rms,
+                    loopback_rms=loopback_rms,
+                    loopback_suppression=self.detector.config.loopback_suppression,
+                )
+                if gesture_evt is not None:
+                    g_payload = gesture_evt.to_dict()
+                    self.rpc.notify("gesture.detected", g_payload)
+                    if result_event is None:
+                        result_event = g_payload
 
             should_emit_fft = self.fft_streaming and (emit_fft_force or (timestamp_s - self._last_fft_emit) >= 0.033)
             if should_emit_fft:
@@ -283,6 +312,90 @@ class AudioWakeWorker:
         snap = self.trainer.snapshot()
         self.rpc.notify("trainer.progress", {"phase": "cancelled", **snap})
         return snap
+
+    def _handle_speaker_enroll_sample(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self.speaker_verifier.enroll_sample(
+            speaker_id=str(params.get("speaker_id", "primary")),
+            samples_b64=params.get("samples_b64"),
+            synthetic=bool(params.get("synthetic", False)),
+        )
+
+    def _handle_speaker_finalize(self, params: dict[str, Any]) -> dict[str, Any]:
+        prof = self.speaker_verifier.finalize(speaker_id=str(params.get("speaker_id", "primary")))
+        return {"profile": prof.to_dict(), "status": self.speaker_verifier.get_status(prof.speaker_id)}
+
+    def _handle_speaker_verify(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self.speaker_verifier.verify(
+            speaker_id=str(params.get("speaker_id", "primary")),
+            samples_b64=params.get("samples_b64"),
+        )
+
+    def _handle_speaker_get_status(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self.speaker_verifier.get_status(speaker_id=params.get("speaker_id"))
+
+    def _handle_gesture_configure(self, params: dict[str, Any]) -> dict[str, Any]:
+        cfg = self.gesture_detector.config
+        if "triple_clap_enabled" in params:
+            cfg.triple_clap_enabled = bool(params["triple_clap_enabled"])
+        if "triple_clap_command" in params:
+            cfg.triple_clap_command = str(params["triple_clap_command"])
+        if "snap_pair_enabled" in params:
+            cfg.snap_pair_enabled = bool(params["snap_pair_enabled"])
+        if "snap_pair_command" in params:
+            cfg.snap_pair_command = str(params["snap_pair_command"])
+        return {
+            "triple_clap_enabled": cfg.triple_clap_enabled,
+            "triple_clap_command": cfg.triple_clap_command,
+            "snap_pair_enabled": cfg.snap_pair_enabled,
+            "snap_pair_command": cfg.snap_pair_command,
+        }
+
+    def _handle_inject_triple_clap(self, params: dict[str, Any]) -> dict[str, Any]:
+        interval_ms = float(params.get("interval_ms", 250.0))
+        amplitude = float(params.get("amplitude", 0.85))
+        seed = int(params.get("seed", 400))
+        if params.get("bypass_cooldown", True):
+            self._next_sim_time(2.0)
+
+        c1 = make_synthetic_clap(amplitude=amplitude, seed=seed)
+        c2 = make_synthetic_clap(amplitude=amplitude * 0.96, seed=seed + 1)
+        c3 = make_synthetic_clap(amplitude=amplitude * 0.94, seed=seed + 2)
+        gap = max(0, int((interval_ms / 1000.0) * SAMPLE_RATE) - len(c1))
+        signal = np.concatenate(
+            [
+                np.zeros(int(0.14 * SAMPLE_RATE), dtype=np.float32),
+                c1,
+                np.zeros(gap, dtype=np.float32),
+                c2,
+                np.zeros(gap, dtype=np.float32),
+                c3,
+                np.zeros(int(0.16 * SAMPLE_RATE), dtype=np.float32),
+            ]
+        )
+        events = self._feed_signal(signal)
+        return {"injected": True, "events": events}
+
+    def _handle_inject_snap_pair(self, params: dict[str, Any]) -> dict[str, Any]:
+        interval_ms = float(params.get("interval_ms", 260.0))
+        amplitude = float(params.get("amplitude", 0.85))
+        seed = int(params.get("seed", 500))
+        if params.get("bypass_cooldown", True):
+            self._next_sim_time(2.0)
+
+        s1 = make_synthetic_snap(amplitude=amplitude, seed=seed)
+        s2 = make_synthetic_snap(amplitude=amplitude * 0.95, seed=seed + 1)
+        gap = max(0, int((interval_ms / 1000.0) * SAMPLE_RATE) - len(s1))
+        signal = np.concatenate(
+            [
+                np.zeros(int(0.14 * SAMPLE_RATE), dtype=np.float32),
+                s1,
+                np.zeros(gap, dtype=np.float32),
+                s2,
+                np.zeros(int(0.16 * SAMPLE_RATE), dtype=np.float32),
+            ]
+        )
+        events = self._feed_signal(signal)
+        return {"injected": True, "events": events}
 
     def _handle_shutdown(self, _params: dict[str, Any]) -> dict[str, Any]:
         self.rpc.request_stop()

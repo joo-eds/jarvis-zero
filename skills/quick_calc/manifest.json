@@ -1,0 +1,20 @@
+{
+  "id": "quick_calc",
+  "name": "Quick Calc & Unit Converter",
+  "version": "1.0.0",
+  "description": "Safe AST math expression evaluator and physical unit converter (no eval).",
+  "permissions": [],
+  "commands": [
+    {
+      "intent": "calc.eval",
+      "phrases": ["hitung", "berapa", "calculate", "calc"],
+      "description": "Evaluate an arithmetic expression safely via AST."
+    },
+    {
+      "intent": "calc.convert",
+      "phrases": ["konversi", "convert", "ubah satuan"],
+      "description": "Convert value between length, mass, temperature, data, or time units."
+    }
+  ],
+  "entrypoint": "skill.py"
+}

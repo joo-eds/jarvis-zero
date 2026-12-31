@@ -1,0 +1,20 @@
+{
+  "id": "password_gen",
+  "name": "CSPRNG Password Generator",
+  "version": "1.0.0",
+  "description": "Generates cryptographically secure passwords and passphrases using Python secrets.",
+  "permissions": ["os.notify"],
+  "commands": [
+    {
+      "intent": "password.generate",
+      "phrases": ["buat password", "generate password", "bikin sandi"],
+      "description": "Generate a CSPRNG random password with configurable length and character sets."
+    },
+    {
+      "intent": "password.passphrase",
+      "phrases": ["buat passphrase", "generate passphrase"],
+      "description": "Generate a multi-word CSPRNG passphrase."
+    }
+  ],
+  "entrypoint": "skill.py"
+}

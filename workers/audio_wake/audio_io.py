@@ -56,10 +56,11 @@ class AudioInputManager:
 
     def stop(self) -> None:
         self._stop_event.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
-        if self._loopback_thread and self._loopback_thread.is_alive():
-            self._loopback_thread.join(timeout=1.5)
+        deadline = time.monotonic() + 0.09
+        for th in (self._thread, self._loopback_thread):
+            if th and th.is_alive():
+                rem = max(0.01, deadline - time.monotonic())
+                th.join(timeout=rem)
 
     def _run_mic_loop(self) -> None:
         try:
@@ -93,8 +94,7 @@ class AudioInputManager:
                     callback=callback,
                 ):
                     last_check = time.monotonic()
-                    while not self._stop_event.is_set():
-                        time.sleep(0.25)
+                    while not self._stop_event.wait(0.25):
                         # Periodic hot-plug check: re-open stream if Windows default mic changes.
                         if time.monotonic() - last_check >= 2.0:
                             last_check = time.monotonic()
@@ -105,7 +105,7 @@ class AudioInputManager:
             except Exception as exc:  # noqa: BLE001
                 self._mic_available = False
                 log_stderr(f"Microphone stream error (retrying in 2s): {exc}")
-                time.sleep(2.0)
+                self._stop_event.wait(2.0)
 
     def _run_loopback_loop(self) -> None:
         # Optional Windows WASAPI loopback speaker monitor for Q13 false-trigger suppression.
