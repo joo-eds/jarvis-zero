@@ -40,7 +40,8 @@ export type IconName =
   | "download"
   | "sparkles"
   | "plus"
-  | "laptop";
+  | "laptop"
+  | "globe";
 
 const PATHS: Record<IconName, string> = {
   arc: '<circle cx="12" cy="12" r="9" opacity="0.55"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
@@ -85,6 +86,7 @@ const PATHS: Record<IconName, string> = {
   sparkles: '<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/><path d="M19 3v4M17 5h4"/>',
   plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   laptop: '<rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/>',
 };
 
 export function icon(name: IconName, className = ""): string {

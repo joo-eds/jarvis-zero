@@ -73,13 +73,25 @@
 
 ---
 
-## Fresh Verification Snapshot (2026-12-31 — v2.0 Local Windows `win32`, Python `3.14.3`, Node `v24.15.0`)
+## JARVIS Zero v3.0 Stability, STT & Cyber-Vignette Luxury (Milestones V3-M1–V3-M5)
+
+| Milestone | Scope | Status | Key Modules |
+| :--- | :--- | :--- | :--- |
+| **V3-M1** | Non-blocking async `#[tauri::command]` via `spawn_blocking`, `Arc<Mutex<...>>` `AppState`, singleton localhost HTTP RPC bridge (`start_local_rpc_bridge`) + `SupervisorHttpClient` (eliminates duplicate 8-worker split-brain!), lazy on-demand spawning of `vision`/`web_oauth`/`knowledge`/`devtools`, `tasks` table in Rust & Python | **Complete** | `src-tauri/crates/jarvis-core/src/{supervisor,db,lib}.rs`, `src-tauri/src/{commands,main}.rs`, `workers/common/{db_schema,dispatcher_worker}.py` |
+| **V3-M2** | Deadlock-free queue+consumer `SharedMicCapture` with native sample-rate fallback (fixes PortAudio deadlock!), non-blocking `defer_load=True` + CPU INT8 default + `warm_load_async()` + `initial_prompt` + `loaded_model_size`, `settings.sqlite` startup read, throttled `stt.level` & `models.ready`, lock release during Whisper finalization | **Complete** | `workers/stt_parser/{transcriber,worker}.py` |
+| **V3-M3** | Persistent `TaskManager` CRUD (`task.*`), 1s live timer ticker (`win.timer_tick`/`win.timer_done`), `win.timer_cancel_all`, `WEB_SERVICE_URLS` + Registry App Paths + auto-index + smart web fallback (`buka google`, `buka spotify di chrome`), upgraded Voidtools Everything-CLI (`find_everything_cli`, `-sort date-modified-descending`, depth-2 scan fallback), clean `context.py` anaphora guard, new dispatcher/bridge routes | **Complete** | `workers/productivity/{tasks,win_controls,vault,worker,p3_handlers,p4_handlers}.py`, `workers/stt_parser/context.py`, `workers/common/dispatcher.py`, `scripts/dev_bridge.py`, `src/bridge/jarvisBridge.ts` |
+| **V3-M4** | Super-NLU **69 intents / 2,623 unique ID/EN/Jaksel utterances**, `rapidfuzz` installed + added to `requirements-windows.txt` & `ci.yml`, `scripts/build_nlu_dataset.py`, expanded Whisper phonetic normalizer, rich slots (`web_open` site/browser, `task_*`, `timer_seconds`, `unit_convert`), hybrid word (1–2) + char_wb (3–4) TF-IDF (~233–250ms fit) | **Complete** | `scripts/build_nlu_dataset.py`, `workers/stt_parser/{intents_dataset.json,normalizer,slots,parser}.py`, `workers/requirements-windows.txt`, `.github/workflows/ci.yml` |
+| **V3-M5** | GPU-fast **Cyber-Vignette Luxury** HUD (removed heavy full-screen blur, added `.hud-reticle` & `.live-hud-strip`), Precision Cyber-Arc Voice Core (`DPR <= 1.5`), live HUD strip (Timer/Pomodoro/Tasks/Whisper status), Tasks & Active Timers panels inside 1-level Automation, zero-flicker 1s DOM clock patching, `test_v3_stability_and_features.py`, upgraded Playwright E2E | **Complete** | `src/styles/{tokens,hud}.css`, `src/components/{voiceCircle,stageView,automationView,icons}.ts`, `src/main.ts`, `workers/tests/test_v3_stability_and_features.py`, `scripts/audit_hud_e2e.py` |
+
+---
+
+## Fresh Verification Snapshot (2026-12-31 — v3.0 Local Windows `win32`, Python `3.14.3`, Node `v24.15.0`)
 
 - **Zero-`print()` stdout AST audit** across `workers/{audio_wake,common,stt_parser,productivity,vision,web_oauth,knowledge,automation,devtools}` & `skills/`: **0 violations**.
-- **`python -m pytest workers\tests -v`** (via `verify-windows.ps1`): **112 passed, 0 failed** (`85.50s`, covers all Phase 1–7 + v2.0 M1–M5 test modules including `test_v2_nlu_and_stt.py`, `test_v2_clap_multicluster.py`, `test_v2_routines.py`, live NDJSON subprocess tests, and `dev_bridge` FastAPI smoke tests).
-- **`stt_parser` `ThreeLayerParser` Benchmark**: **57 intents, 575 examples**, `~28.7 ms` fit (`numpy_tfidf_logreg`, optional ONNX matcher activates once embedding model is downloaded locally).
+- **`python -m pytest workers\tests -v`** (via `verify-windows.ps1`): **118 passed, 0 failed** (`85.99s`, covers all Phase 1–7 + v2.0 + v3.0 suites including `test_v3_stability_and_features.py`).
+- **`stt_parser` `ThreeLayerParser` Benchmark**: **69 intents, 2,623 examples**, `~233–250 ms` fit (`numpy_tfidf_logreg` hybrid word 1–2 + char_wb 3–4 + `rapidfuzz` fuzzy layer).
 - **`npm run typecheck` (`tsc --noEmit`)**: **0 errors**.
-- **`npm run test` (`vitest run`)**: **14 passed, 0 failed** (2 files: `src/tests/store.test.ts` 12 + `src/tests/regression.test.ts` 2, `61ms` tests / `3.05s` total).
-- **`npm run build` (`vite build`)**: **21 modules transformed**, `dist/index.html 0.85 kB`, `CSS 20.17 kB`, `JS 97.25 kB` (`946ms`).
-- **`python scripts/audit_hud_e2e.py`** (Playwright Chromium live against `dev_bridge.py` + Vite at `1440×900` and `900×640`): **55 passed, 0 failed**, `console.error == 0`, `pageerror == 0`, `http >=500 == 0`, `http 4xx == 0` (covers onboarding honest STT status, full-screen 70% overlay box check, minimal Voice Circle stage, natural `time_now` & `calc_eval` typewriter + spatial cards, chained command + Undo, region modal `Esc`, inline confirm cancel safety, 4-menu Glass Drawer, simple Automation parse persistence, Library `knowledge.index_vault` + search, jargon-free 6-orb Trainer, Settings save + collapsible Advanced 8 workers, `api:quick_calc`, and Sticky Holo `?sticky=1`).
-- **Rust `cargo test` / `cargo check` (`src-tauri/`) & Windows NSIS Installer**: Pending GitHub Actions push for v2.0 (`v1.0` baseline previously verified GREEN on CI `#52950199103` & Build `#52950199142`, `8.45 MB`). Local workstation lacks `cargo`/`rustc` on `PATH`; see `docs/build-memory/DEFERRALS.md`.
+- **`npm run test` (`vitest run`)**: **14 passed, 0 failed** (2 files: `src/tests/store.test.ts` 12 + `src/tests/regression.test.ts` 2, `56ms` tests / `3.03s` total).
+- **`npm run build` (`vite build`)**: **21 modules transformed**, `dist/index.html 0.85 kB`, `CSS 22.84 kB`, `JS 110.43 kB` (`882ms`).
+- **`python scripts/audit_hud_e2e.py`** (Playwright Chromium live against `dev_bridge.py` + Vite at `1440×900` and `900×640`): **61 passed, 0 failed**, `console.error == 0`, `pageerror == 0`, `http >=500 == 0`, `http 4xx == 0` (`28s`; adds Cyber-Vignette reticles, live Timer HUD chip, live Task HUD chip, and cancel timer checks).
+- **Rust `cargo test` / `cargo check` (`src-tauri/`) & Windows NSIS Installer**: Pending GitHub Actions push for v3.0 (`v2.0` baseline previously verified GREEN on CI `#52962948945` & Build `#52962949055`, `8.49 MB`). Local workstation lacks `cargo`/`rustc` on `PATH`; see `docs/build-memory/DEFERRALS.md`.

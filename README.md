@@ -1,6 +1,13 @@
-# JARVIS Zero (v2.0)
+# JARVIS Zero (v3.0)
 
-Asisten desktop Windows 10/11 **100% full local, tanpa LLM dan tanpa AI API key** dengan tampilan **Full-Screen 70% Translucent Overlay + Minimalist Voice Circle**, **Faster-Whisper INT8 offline STT**, **NLU Semantik Lokal**, **Multi-Cluster Clap Wake** (tahan variasi jarak dekat/sedang/jauh), **Kartu Hasil Besar & Interaktif**, dan **Routines & Automation simpel**.
+Asisten desktop Windows 10/11 **100% full local, tanpa LLM dan tanpa AI API key** dengan tampilan **Cyber-Vignette Luxury Full-Screen HUD + Precision Cyber-Arc Voice Core**, **zero-freeze async Tauri**, **singleton supervisor (tanpa duplikasi worker)**, **Faster-Whisper INT8 offline STT bebas deadlock**, **Super-NLU 69 intent / 2.623 contoh**, **Tasks + Live Timers + Pomodoro**, **Voidtools Everything-CLI**, dan **Routines & Automation simpel**.
+
+## Pembaruan Besar v3.0 (Milestones V3-M1–V3-M5)
+- **V3-M1 — Zero-Freeze Async Tauri & Singleton Supervisor:** Seluruh `#[tauri::command]` berjalan non-blocking (`spawn_blocking`), `dispatcher_worker.py` berbagi **1 supervisor Rust tunggal** via HTTP RPC bridge lokal (`127.0.0.1` + bearer token) sehingga **tidak ada lagi duplikasi 8 worker / 2× RAM model**, dan 4 worker sekunder (`vision`, `web_oauth`, `knowledge`, `devtools`) dimuat *lazy on-demand*.
+- **V3-M2 — Faster-Whisper `medium` Bebas Deadlock:** `SharedMicCapture` kini hanya mengantre frame di callback PortAudio dan memproses di thread consumer terpisah (dengan *fallback* resampling otomatis `44.1/48 kHz → 16 kHz`). Model dimuat asinkron (`device="cpu", compute_type="int8"`) sesuai `settings.sqlite`, dengan `stt.level` real-time.
+- **V3-M3 — Tasks, Live Timers, Smart Web Fallback & Everything-CLI:** CRUD `tasks` persisten, timer *ticking* live (`win.timer_tick` / `win.timer_done` + chime lembut), fallback otomatis web (`buka google`, `buka spotify di chrome`), integrasi Voidtools Everything-CLI (`es.exe` dengan `-sort date-modified-descending`) + scanner lokal cepat depth-2, dan perbaikan kebocoran konteks.
+- **V3-M4 — Super-NLU Bilingual (69 Intent · 2.623 Contoh):** Generator deterministik `scripts/build_nlu_dataset.py`, `rapidfuzz`, normalizer slang/typo Whisper (`alaram`, `krome`, `pomodorro`, `mnt`, `dtk`, `skrg`), serta hybrid word (1–2) + char_wb (3–4) TF-IDF.
+- **V3-M5 — Cyber-Vignette Luxury HUD & Live Strip:** Vignette gelap obsidian-cyan yang ringan (tanpa full-screen blur berat WebView2), corner micro-reticles, **Cyber-Arc Voice Core** (`DPR ≤ 1.5`), **Live HUD Strip** (Timer, Pomodoro, Tugas, status model suara), dan pembaruan angka timer tanpa *flicker*.
 
 ## Pembaruan Besar v2.0 (Milestones M1–M5)
 - **M1 — Real Offline STT & NLU Semantik Lokal:** Menghapus fallback palsu `"cek status"`, mengaktifkan `faster-whisper` INT8 + `ModelManager` (unduh otomatis dengan progress bar jujur di Onboarding/Pengaturan), normalizer slang ID/EN + perbaikan fonetik Whisper, **Unified Tool Registry** (`57` intent), **self-learning** koreksi lokal (`nlu_corrections`), dan kontrol OS/aplikasi Windows nyata (fuzzy app launcher, media, window snap, volume/kecerahan relatif, jam, kalkulator, baterai, timer).

@@ -10,6 +10,14 @@ export interface AudioDeviceOption {
   selected?: boolean;
 }
 
+export interface ActiveTimerItem {
+  id: number;
+  label: string;
+  duration_s: number;
+  remaining_s: number;
+  status: string;
+}
+
 export interface StageViewModel {
   displayResponse: string;
   isTyping: boolean;
@@ -17,9 +25,20 @@ export interface StageViewModel {
   showFalseClapBtn: boolean;
   canUndo: boolean;
   sttModelReady: boolean;
+  sttModelLabel?: string;
+  sttLoading?: boolean;
   micMenuOpen: boolean;
   audioDevices: AudioDeviceOption[];
   selectedMicIndex: number | null;
+  activeTimers?: ActiveTimerItem[];
+  pendingTasksCount?: number;
+}
+
+function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
 export function renderStageView(state: JarvisAppState, vm: StageViewModel): string {
@@ -39,8 +58,17 @@ export function renderStageView(state: JarvisAppState, vm: StageViewModel): stri
           : "Siap";
 
   const showPills = vm.canUndo || vm.showFalseClapBtn || !vm.sttModelReady;
+  const timers = (vm.activeTimers ?? []).filter((t) => t.status === "running");
+  const focus = state.focusState;
+  const focusActive = Boolean(focus && focus.state !== "idle");
+  const tasksCount = vm.pendingTasksCount ?? 0;
 
   return `
+    <div class="hud-reticle tl" aria-hidden="true"></div>
+    <div class="hud-reticle tr" aria-hidden="true"></div>
+    <div class="hud-reticle bl" aria-hidden="true"></div>
+    <div class="hud-reticle br" aria-hidden="true"></div>
+
     <header class="stage-topbar" data-backdrop-close="1">
       <div class="brand-whisper" data-backdrop-close="1">
         <span class="brand-dot" aria-hidden="true"></span>
@@ -122,6 +150,41 @@ export function renderStageView(state: JarvisAppState, vm: StageViewModel): stri
         }
       </div>
     </header>
+
+    <div class="live-hud-strip" aria-label="Status aktif">
+      ${
+        focusActive && focus
+          ? `<button class="hud-chip active" type="button" data-action="open-automation-drawer" title="Buka Mode Fokus">
+              ${icon("play")}
+              <span>${focus.paused ? "Fokus Dijeda" : "Fokus"}</span>
+              <span class="hud-chip-clock" data-live-focus-clock>${fmtClock(focus.remaining_s)}</span>
+            </button>`
+          : ""
+      }
+      ${timers
+        .slice(0, 3)
+        .map(
+          (t) => `<button class="hud-chip active" type="button" data-action="cancel-live-timer" data-timer-id="${t.id}" title="Klik untuk membatalkan ${esc(t.label)}">
+            ${icon("clock")}
+            <span>${esc(t.label)}</span>
+            <span class="hud-chip-clock" data-live-timer-id="${t.id}">${fmtClock(t.remaining_s)}</span>
+          </button>`,
+        )
+        .join("")}
+      ${
+        tasksCount > 0
+          ? `<button class="hud-chip" type="button" data-action="open-automation-drawer" title="Lihat daftar tugas">
+              ${icon("check")}
+              <span class="tabular">${tasksCount} tugas</span>
+            </button>`
+          : ""
+      }
+      ${
+        vm.sttModelReady
+          ? `<span class="hud-chip ok" title="Model suara lokal siap offline">${icon("mic")}<span>${esc(vm.sttLoading ? "Memuat model..." : vm.sttModelLabel || "STT Lokal Siap")}</span></span>`
+          : ""
+      }
+    </div>
 
     <main class="stage-center${hasCards ? " has-cards" : ""}" data-backdrop-close="1">
       <button
@@ -219,6 +282,18 @@ export function renderStageView(state: JarvisAppState, vm: StageViewModel): stri
       }
 
       ${renderSpatialCards(vm.cards)}
+
+      ${
+        !hasCards && !state.pendingConfirm && !state.disambiguation && !state.slotFilling
+          ? `<div class="quick-chips-row" aria-label="Saran cepat">
+              <button class="hud-chip" type="button" data-action="quick-cmd" data-cmd="jam berapa sekarang">${icon("clock")}<span>Jam</span></button>
+              <button class="hud-chip" type="button" data-action="quick-cmd" data-cmd="cek baterai">${icon("cpu")}<span>Sistem</span></button>
+              <button class="hud-chip" type="button" data-action="quick-cmd" data-cmd="lihat daftar tugas">${icon("check")}<span>Tugas</span></button>
+              <button class="hud-chip" type="button" data-action="quick-cmd" data-cmd="mulai pomodoro 25 menit">${icon("play")}<span>Fokus 25m</span></button>
+              <button class="hud-chip" type="button" data-action="quick-cmd" data-cmd="buka google">${icon("globe")}<span>Google</span></button>
+            </div>`
+          : ""
+      }
     </main>
 
     <div class="stage-input-dock">

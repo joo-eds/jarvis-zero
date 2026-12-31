@@ -217,10 +217,12 @@ def run_viewport_audit(
     page_text = page.text_content("#jarvis-overlay") or ""
     if page.locator(".sidebar").count() > 0:
         report.fail(f"{vp_tag}:minimal_no_sidebar", "legacy .sidebar still present")
+    elif page.locator(".hud-reticle").count() < 4:
+        report.fail(f"{vp_tag}:cyber_vignette_reticles", "expected 4 cyber-vignette corner reticles")
     elif "Simulasi Prok-Prok" in page_text:
         report.fail(f"{vp_tag}:minimal_no_dummy_btns", "legacy simulation button visible on main stage")
     else:
-        report.ok(f"{vp_tag}:minimal_voice_circle_stage")
+        report.ok(f"{vp_tag}:minimal_cyber_vignette_stage")
     run_dom_audit(page, report, f"{vp_tag}:stage:initial")
 
     # 3. Natural command: time_now -> typewriter response + Info card
@@ -240,6 +242,27 @@ def run_viewport_audit(
         timeout=8000,
     )
     report.ok(f"{vp_tag}:natural_calc_eval")
+
+    # 4b. Live Timer + Task command via natural language -> live HUD strip chips appear
+    page.fill("#command-input", "buatkan alaram untuk 5 menit")
+    with page.expect_response(lambda r: "/api/command" in r.url and r.request.method == "POST", timeout=10000):
+        page.click("#btn-send-cmd")
+    page.wait_for_selector(".live-hud-strip [data-live-timer-id]", timeout=8000)
+    report.ok(f"{vp_tag}:live_timer_hud_chip")
+
+    page.fill("#command-input", "tambah tugas cek email penting")
+    with page.expect_response(lambda r: "/api/command" in r.url and r.request.method == "POST", timeout=10000):
+        page.click("#btn-send-cmd")
+    page.wait_for_function(
+        "() => (document.querySelector('.live-hud-strip')?.textContent || '').includes('tugas')",
+        timeout=8000,
+    )
+    report.ok(f"{vp_tag}:live_task_hud_chip")
+
+    page.fill("#command-input", "batalkan timer")
+    with page.expect_response(lambda r: "/api/command" in r.url and r.request.method == "POST", timeout=10000):
+        page.click("#btn-send-cmd")
+    report.ok(f"{vp_tag}:cancel_timer_cmd")
 
     # 5. Chained command + Undo
     page.fill("#command-input", "buat catatan rapat v2 terus ingatkan minum air 20 menit lagi")

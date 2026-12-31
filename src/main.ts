@@ -6,9 +6,11 @@ import {
   renderAutomationView,
   type AutomationRuleItem,
   type AutomationViewModel,
+  type LiveTimerItem,
   type MacroItem,
   type RoutineItem,
   type RoutineStepItem,
+  type TaskItem,
   type WorkspaceSnapshotItem,
 } from "./components/automationView";
 import { renderClapWizardView } from "./components/clapWizardView";
@@ -40,8 +42,72 @@ let displayResponse = "";
 let isTyping = false;
 let activeCards: RichCardItem[] = [];
 let audioDevices: AudioDeviceOption[] = [];
-let modelStatus: ModelStatusSnapshot | null = null;
+let modelStatus: (ModelStatusSnapshot & { stt_loading?: boolean; stt_loaded?: boolean; loaded_model_size?: string | null }) | null = null;
 let oauthProviders: OAuthProviderStatus[] = [];
+let liveMicLevel = 0;
+let activeTimers: LiveTimerItem[] = [];
+let tasksList: TaskItem[] = [];
+let liveTickHandle: number | null = null;
+
+function formatClockMMSS(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function playSoftChime(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.16);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.42);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.45);
+  } catch {
+    // Ignore autoplay/headless AudioContext restrictions
+  }
+}
+
+function ensureLiveClockTicker(): void {
+  if (liveTickHandle !== null) return;
+  liveTickHandle = window.setInterval(() => {
+    if (document.hidden) return;
+    let changed = false;
+    activeTimers = activeTimers
+      .map((t) => {
+        if (t.status === "running" && t.remaining_s > 0) {
+          changed = true;
+          return { ...t, remaining_s: Math.max(0, t.remaining_s - 1) };
+        }
+        return t;
+      })
+      .filter((t) => t.status === "running");
+    if (changed) {
+      document.querySelectorAll("[data-live-timer-id]").forEach((el) => {
+        const tid = Number((el as HTMLElement).dataset.liveTimerId ?? "0");
+        const found = activeTimers.find((x) => x.id === tid);
+        if (found) el.textContent = formatClockMMSS(found.remaining_s);
+      });
+    }
+    const foc = store.state.focusState;
+    if (foc && foc.state !== "idle" && !foc.paused && foc.remaining_s > 0) {
+      const nextRem = Math.max(0, foc.remaining_s - 1);
+      store.updateFocusState({ ...foc, remaining_s: nextRem });
+      document.querySelectorAll("[data-live-focus-clock]").forEach((el) => {
+        el.textContent = formatClockMMSS(nextRem);
+      });
+    }
+  }, 1000);
+}
 
 // Quick Look / Folder Peek modal
 let quickLookCard: RichCardItem | null = null;
@@ -65,6 +131,8 @@ const autoVm: AutomationViewModel = {
   workspaces: [],
   rules: [],
   macros: [],
+  tasks: [],
+  activeTimers: [],
   draftNatural: "",
   draftName: "",
   draftTrigger: "",
@@ -193,7 +261,64 @@ function handleWorkerEvent(evt: WorkerEventPayload): void {
   const { worker, method, params } = evt;
 
   if (method === "models.progress") {
-    modelStatus = params as unknown as ModelStatusSnapshot;
+    modelStatus = params as unknown as typeof modelStatus;
+    render();
+    return;
+  }
+
+  if (method === "models.ready") {
+    if (modelStatus) {
+      modelStatus = {
+        ...modelStatus,
+        stt_ready: Boolean(params.loaded || modelStatus.stt_ready),
+        stt_loaded: Boolean(params.loaded),
+        stt_loading: false,
+        loaded_model_size: typeof params.model === "string" ? params.model : modelStatus.loaded_model_size,
+      };
+    }
+    if (params.loaded) {
+      store.pushToast({ kind: "ok", title: "Model Suara Siap", message: `Faster-Whisper (${String(params.model)}) aktif 100% offline.` });
+    } else if (params.error) {
+      store.pushToast({ kind: "warn", title: "Gagal Memuat STT", message: String(params.error) });
+    }
+    render();
+    return;
+  }
+
+  if (method === "stt.level") {
+    liveMicLevel = typeof params.level === "number" ? params.level : 0;
+    voiceCircle?.update({
+      bands: store.state.fftBands,
+      hudState: store.state.hudState,
+      pulseSeq: store.state.pulseSeq,
+      liveLevel: liveMicLevel,
+    });
+    return;
+  }
+
+  if (method === "win.timer_tick") {
+    const incoming = Array.isArray(params.timers) ? (params.timers as LiveTimerItem[]) : [];
+    const hadLen = activeTimers.length;
+    activeTimers = incoming.filter((t) => t.status === "running");
+    autoVm.activeTimers = activeTimers;
+    if (activeTimers.length !== hadLen) {
+      render();
+    } else {
+      document.querySelectorAll("[data-live-timer-id]").forEach((el) => {
+        const tid = Number((el as HTMLElement).dataset.liveTimerId ?? "0");
+        const found = activeTimers.find((x) => x.id === tid);
+        if (found) el.textContent = formatClockMMSS(found.remaining_s);
+      });
+    }
+    return;
+  }
+
+  if (method === "win.timer_done") {
+    playSoftChime();
+    const label = String(params.label ?? "Timer");
+    activeTimers = activeTimers.filter((t) => t.id !== Number(params.id ?? -1));
+    autoVm.activeTimers = activeTimers;
+    store.pushToast({ kind: "ok", title: "Timer Selesai!", message: `${label} sudah habis.` });
     render();
     return;
   }
@@ -272,14 +397,22 @@ function handleWorkerEvent(evt: WorkerEventPayload): void {
   }
 
   if (worker === "automation" && method === "focus.tick") {
-    store.updateFocusState(params as unknown as FocusState);
-    if (drawerOpen && store.state.activeView === "automation") {
+    const prevState = store.state.focusState?.state ?? "idle";
+    const nextFocus = params as unknown as FocusState;
+    store.updateFocusState(nextFocus);
+    // Zero-flicker DOM patch when timer is simply ticking down
+    if (prevState === nextFocus.state && document.querySelector("[data-live-focus-clock]")) {
+      document.querySelectorAll("[data-live-focus-clock]").forEach((el) => {
+        el.textContent = formatClockMMSS(nextFocus.remaining_s);
+      });
+    } else if (prevState !== nextFocus.state) {
       render();
     }
     return;
   }
 
   if (method === "reminder.due") {
+    playSoftChime();
     store.pushToast({
       kind: "reminder",
       title: "Pengingat",
@@ -386,6 +519,25 @@ async function executeCommand(
     const incomingCards = (res.cards ?? []) as unknown as RichCardItem[];
     activeCards = incomingCards.slice(0, 6);
     startTypewriter(res.message || "Selesai.");
+    // Refresh live timers / tasks / focus chips immediately when relevant commands execute
+    if (res.action.startsWith("timer_")) {
+      void bridge.listTimers().then((tm) => {
+        activeTimers = tm as unknown as LiveTimerItem[];
+        autoVm.activeTimers = activeTimers;
+        render();
+      }).catch(() => {});
+    } else if (res.action.startsWith("task_")) {
+      void bridge.listTasks().then((tk) => {
+        tasksList = tk as unknown as TaskItem[];
+        autoVm.tasks = tasksList;
+        render();
+      }).catch(() => {});
+    } else if (res.action.startsWith("focus_")) {
+      void bridge.sendWorkerRpc<FocusState>("automation", "focus.status", {}).then((foc) => {
+        store.updateFocusState(foc);
+        render();
+      }).catch(() => {});
+    }
     render();
     scheduleAdaptivePostAction(res.action, activeCards.length > 0);
   } catch (err) {
@@ -400,14 +552,23 @@ async function executeCommand(
 // ---------------------------------------------------------------------------
 async function loadBootData(): Promise<void> {
   try {
-    const [settings, devices, models] = await Promise.all([
+    const [settings, devices, models, timers, tasks, foc] = await Promise.all([
       bridge.getSettings(),
       bridge.listAudioDevices(),
       bridge.getModelsStatus().catch(() => null),
+      bridge.listTimers().catch(() => []),
+      bridge.listTasks().catch(() => []),
+      bridge.sendWorkerRpc<FocusState>("automation", "focus.status", {}).catch(() => null),
     ]);
     store.patch({ settings });
     audioDevices = devices;
-    if (models) modelStatus = models as unknown as ModelStatusSnapshot;
+    if (models) modelStatus = models as unknown as typeof modelStatus;
+    activeTimers = timers as unknown as LiveTimerItem[];
+    tasksList = tasks as unknown as TaskItem[];
+    autoVm.activeTimers = activeTimers;
+    autoVm.tasks = tasksList;
+    if (foc) store.updateFocusState(foc);
+    ensureLiveClockTicker();
     const params = new URLSearchParams(window.location.search);
     if (!settings.onboarding_completed && params.get("skip_onboarding") !== "1") {
       onboardingOpen = true;
@@ -421,18 +582,24 @@ async function loadBootData(): Promise<void> {
 async function loadDrawerData(view: ViewId): Promise<void> {
   try {
     if (view === "automation") {
-      const [rt, ws, rulesRes, macrosRes, foc] = await Promise.all([
+      const [rt, ws, rulesRes, macrosRes, foc, tasks, timers] = await Promise.all([
         bridge.listRoutines().catch(() => ({ presets: [], routines: [] })),
         bridge.sendWorkerRpc<{ workspaces?: WorkspaceSnapshotItem[] }>("automation", "workspace.list", {}).catch(() => ({ workspaces: [] })),
         bridge.sendWorkerRpc<{ rules?: AutomationRuleItem[] }>("automation", "automation.rule_list", {}).catch(() => ({ rules: [] })),
         bridge.sendWorkerRpc<{ macros?: MacroItem[] }>("productivity", "macro.list", {}).catch(() => ({ macros: [] })),
         bridge.sendWorkerRpc<FocusState>("automation", "focus.status", {}).catch(() => null),
+        bridge.listTasks().catch(() => []),
+        bridge.listTimers().catch(() => []),
       ]);
       autoVm.presets = (rt.presets ?? []) as unknown as RoutineItem[];
       autoVm.routines = (rt.routines ?? []) as unknown as RoutineItem[];
       autoVm.workspaces = ws.workspaces ?? [];
       autoVm.rules = rulesRes.rules ?? [];
       autoVm.macros = macrosRes.macros ?? [];
+      tasksList = tasks as unknown as TaskItem[];
+      activeTimers = timers as unknown as LiveTimerItem[];
+      autoVm.tasks = tasksList;
+      autoVm.activeTimers = activeTimers;
       if (foc) store.updateFocusState(foc);
     } else if (view === "knowledge") {
       const cards = await bridge.getVaultCards(18).catch(() => []);
@@ -659,9 +826,17 @@ function render(): void {
       showFalseClapBtn,
       canUndo,
       sttModelReady: Boolean(modelStatus?.stt_ready ?? false),
+      sttModelLabel: modelStatus?.loaded_model_size
+        ? `Whisper ${modelStatus.loaded_model_size}`
+        : modelStatus?.active_stt_model
+          ? `Whisper ${modelStatus.active_stt_model}`
+          : undefined,
+      sttLoading: Boolean(modelStatus?.stt_loading),
       micMenuOpen,
       audioDevices,
       selectedMicIndex: store.state.settings.mic_device_index ?? null,
+      activeTimers,
+      pendingTasksCount: tasksList.filter((t) => t.status === "todo").length,
     });
   }
 
@@ -704,7 +879,7 @@ function render(): void {
     </div>
   `;
 
-  // Mount or update fluid organic Voice Circle canvas
+  // Mount or update precision Cyber-Arc Voice Circle canvas (auto-pause when drawer/onboarding covers it)
   const canvas = document.getElementById("voice-circle-canvas") as HTMLCanvasElement | null;
   if (canvas) {
     voiceCircle?.dispose();
@@ -713,7 +888,9 @@ function render(): void {
       bands: store.state.fftBands,
       hudState: store.state.hudState,
       pulseSeq: store.state.pulseSeq,
+      liveLevel: liveMicLevel,
     });
+    if (drawerOpen) voiceCircle.stop();
   } else {
     voiceCircle?.dispose();
     voiceCircle = null;
@@ -810,12 +987,81 @@ function bindEvents(): void {
       return;
     }
     if (store.state.sttListening) {
+      store.patch({ hudState: "processing", sttListening: false });
+      render();
       await bridge.flushStt().catch(() => {});
     } else {
       store.patch({ sttListening: true, hudState: "listening", interimTranscript: "" });
-      await bridge.startSttListening().catch(() => {});
       render();
+      const res = await bridge.startSttListening().catch((err) => {
+        store.pushToast({ kind: "error", title: "Mikrofon Gagal", message: String(err) });
+        return null;
+      });
+      if (res && res.mic_active === false && bridge.isTauri) {
+        store.pushToast({ kind: "warn", title: "Mikrofon Tidak Tersedia", message: "Pilih perangkat mikrofon di ikon mic kanan atas." });
+      }
     }
+  });
+
+  // Live HUD strip & quick command chips
+  document.querySelectorAll("[data-action='quick-cmd']").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cmd = (btn as HTMLElement).dataset.cmd ?? "";
+      if (cmd) void executeCommand(cmd);
+    });
+  });
+  document.querySelectorAll("[data-action='open-automation-drawer']").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      cancelAutoClose();
+      drawerOpen = true;
+      store.setView("automation");
+      void loadDrawerData("automation");
+      render();
+    });
+  });
+  document.querySelectorAll("[data-action='cancel-live-timer']").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number((btn as HTMLElement).dataset.timerId ?? "0");
+      if (!id) return;
+      await bridge.cancelTimer(id).catch(() => {});
+      activeTimers = activeTimers.filter((t) => t.id !== id);
+      autoVm.activeTimers = activeTimers;
+      render();
+    });
+  });
+
+  // Tasks & Quick Timer events inside Automation view
+  document.getElementById("task-quick-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("inp-task-title") as HTMLInputElement | null;
+    const title = inp?.value.trim() ?? "";
+    if (!title) return;
+    await bridge.createTask(title).catch(() => {});
+    inp!.value = "";
+    void loadDrawerData("automation");
+  });
+  document.querySelectorAll("[data-action='toggle-task']").forEach((inp) => {
+    inp.addEventListener("change", async (e) => {
+      const id = Number((e.target as HTMLElement).dataset.taskId ?? "0");
+      if (!id) return;
+      await bridge.toggleTask(id).catch(() => {});
+      void loadDrawerData("automation");
+    });
+  });
+  document.querySelectorAll("[data-action='delete-task']").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number((btn as HTMLElement).dataset.taskId ?? "0");
+      if (!id) return;
+      await bridge.deleteTask(id).catch(() => {});
+      void loadDrawerData("automation");
+    });
+  });
+  document.getElementById("timer-quick-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("inp-timer-mins") as HTMLInputElement | null;
+    const mins = Math.max(1, Number(inp?.value ?? "5"));
+    await executeCommand(`set timer ${mins} menit`);
+    void loadDrawerData("automation");
   });
 
   // Contextual pills

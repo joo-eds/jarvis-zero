@@ -1,4 +1,4 @@
-/* JARVIS Zero v2.0 — Ultra-Clean Full-Screen 70% Overlay & Modern Minimalist UI */
+/* JARVIS Zero v3.0 — Luxury Cyber-Vignette Full-Screen Overlay (Zero-Lag GPU-Friendly) */
 
 .jarvis-overlay {
   position: fixed;
@@ -7,13 +7,102 @@
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--overlay-bg);
-  backdrop-filter: blur(22px) saturate(135%);
-  -webkit-backdrop-filter: blur(22px) saturate(135%);
+  background: var(--overlay-aurora), var(--overlay-bg);
   color: var(--text-primary);
   overflow: hidden;
-  animation: overlayFadeIn 200ms var(--ease-smooth);
+  animation: overlayFadeIn 180ms var(--ease-smooth);
 }
+
+/* Precision Cyber Corner Reticles (Ultra-subtle, zero clutter, pointer-events: none) */
+.hud-reticle {
+  position: fixed;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0.48;
+  border-color: rgba(125, 211, 252, 0.42);
+  border-style: solid;
+  border-width: 0;
+}
+.hud-reticle.tl { top: 14px; left: 14px; border-top-width: 1.5px; border-left-width: 1.5px; border-top-left-radius: 5px; }
+.hud-reticle.tr { top: 14px; right: 14px; border-top-width: 1.5px; border-right-width: 1.5px; border-top-right-radius: 5px; }
+.hud-reticle.bl { bottom: 14px; left: 14px; border-bottom-width: 1.5px; border-left-width: 1.5px; border-bottom-left-radius: 5px; }
+.hud-reticle.br { bottom: 14px; right: 14px; border-bottom-width: 1.5px; border-right-width: 1.5px; border-bottom-right-radius: 5px; }
+
+/* Live HUD Strip (Active Timers, Pomodoro, Pending Tasks, Voice Model Status) */
+.live-hud-strip {
+  position: relative;
+  z-index: 15;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 2px 24px 0;
+  min-height: 28px;
+}
+
+.hud-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-soft);
+  background: rgba(10, 18, 32, 0.72);
+  box-shadow: var(--rim-highlight);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--t-fast), background var(--t-fast), color var(--t-fast), transform var(--t-fast);
+}
+
+.hud-chip:hover {
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+  background: rgba(16, 30, 52, 0.86);
+}
+
+.hud-chip:active { transform: scale(0.97); }
+.hud-chip svg { width: 13px; height: 13px; flex-shrink: 0; }
+.hud-chip.active { border-color: rgba(56, 189, 248, 0.48); color: var(--accent); background: rgba(14, 165, 233, 0.14); }
+.hud-chip.ok { border-color: rgba(52, 211, 153, 0.35); color: #6ee7b7; }
+.hud-chip.warn { border-color: rgba(251, 191, 36, 0.38); color: var(--status-warn); }
+
+.hud-chip-clock {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+.quick-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 680px;
+  margin-top: 2px;
+}
+
+.task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-soft);
+  background: rgba(10, 17, 30, 0.56);
+  transition: border-color var(--t-fast);
+}
+.task-row:hover { border-color: var(--border-medium); }
+.task-row.done .task-title { text-decoration: line-through; color: var(--text-subtle); }
+.task-title { font-size: 13.5px; color: var(--text-primary); }
+.task-prio { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; padding: 2px 7px; border-radius: var(--radius-pill); border: 1px solid var(--border-soft); color: var(--text-muted); }
+.task-prio.high { color: var(--status-warn); border-color: rgba(251, 191, 36, 0.35); background: var(--status-warn-bg); }
 
 @keyframes overlayFadeIn {
   from {

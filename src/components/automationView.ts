@@ -47,12 +47,30 @@ export interface MacroItem {
   enabled: boolean;
 }
 
+export interface TaskItem {
+  id: number;
+  title: string;
+  priority: string;
+  status: string;
+  due_at?: string | null;
+}
+
+export interface LiveTimerItem {
+  id: number;
+  label: string;
+  duration_s: number;
+  remaining_s: number;
+  status: string;
+}
+
 export interface AutomationViewModel {
   presets: RoutineItem[];
   routines: RoutineItem[];
   workspaces: WorkspaceSnapshotItem[];
   rules: AutomationRuleItem[];
   macros: MacroItem[];
+  tasks?: TaskItem[];
+  activeTimers?: LiveTimerItem[];
   draftNatural?: string;
   draftName: string;
   draftTrigger: string;
@@ -170,7 +188,7 @@ export function renderAutomationView(
           <h2 class="section-title">Mode Fokus (Pomodoro)</h2>
           <span class="muted-text tabular">${esc(focus?.state ?? "idle")}</span>
         </div>
-        <div class="info-orb-big tabular">${formatTimer(remainingS)}</div>
+        <div class="info-orb-big tabular" data-live-focus-clock>${formatTimer(remainingS)}</div>
         <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
         <p class="muted-text">Otomatis menahan notifikasi non-kritis saat sedang fokus.</p>
         <div class="row-wrap">
@@ -211,6 +229,71 @@ export function renderAutomationView(
                 .join("")}</div>`
             : ""
         }
+      </section>
+    </div>
+
+    <!-- Section 1.5: Daftar Tugas (Tasks) & Timer Aktif -->
+    <div class="two-col">
+      <section class="glass-panel" aria-label="Daftar Tugas">
+        <div class="section-heading">
+          <h2 class="section-title">Daftar Tugas</h2>
+          <span class="muted-text tabular">${(vm.tasks ?? []).filter((t) => t.status === "todo").length} aktif</span>
+        </div>
+        <form id="task-quick-form" style="display:flex;gap:8px">
+          <input id="inp-task-title" class="input" type="text" placeholder="Tambah tugas baru..." required />
+          <button class="btn btn-primary btn-sm" type="submit">${icon("plus")}<span>Tambah</span></button>
+        </form>
+        <div class="step-block-list">
+          ${
+            (vm.tasks ?? []).length
+              ? (vm.tasks ?? [])
+                  .slice(0, 12)
+                  .map(
+                    (t) => `
+                    <div class="task-row${t.status === "done" ? " done" : ""}">
+                      <label style="display:flex;align-items:center;gap:9px;flex:1;min-width:0;cursor:pointer">
+                        <input type="checkbox" ${t.status === "done" ? "checked" : ""} data-action="toggle-task" data-task-id="${t.id}" />
+                        <span class="task-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</span>
+                      </label>
+                      <span class="task-prio ${esc(t.priority)}">${esc(t.priority)}</span>
+                      <button class="btn btn-ghost btn-sm" type="button" data-action="delete-task" data-task-id="${t.id}" aria-label="Hapus tugas">${icon("trash")}</button>
+                    </div>
+                  `,
+                  )
+                  .join("")
+              : `<p class="muted-text">Belum ada tugas. Tambahkan di atas atau ucapkan "tambah tugas...".</p>`
+          }
+        </div>
+      </section>
+
+      <section class="glass-panel" aria-label="Timer Aktif">
+        <div class="section-heading">
+          <h2 class="section-title">Timer Aktif</h2>
+          <span class="muted-text tabular">${(vm.activeTimers ?? []).length} berjalan</span>
+        </div>
+        <form id="timer-quick-form" style="display:flex;gap:8px">
+          <input id="inp-timer-mins" class="input tabular" type="number" min="1" max="240" value="5" style="max-width:96px" />
+          <button class="btn btn-primary btn-sm" type="submit">${icon("clock")}<span>Mulai Timer (mnt)</span></button>
+        </form>
+        <div class="step-block-list">
+          ${
+            (vm.activeTimers ?? []).length
+              ? (vm.activeTimers ?? [])
+                  .map(
+                    (tm) => `
+                    <div class="task-row">
+                      <span>${esc(tm.label)}</span>
+                      <div class="row-wrap">
+                        <span class="hud-chip-clock" data-live-timer-id="${tm.id}">${formatTimer(tm.remaining_s)}</span>
+                        <button class="btn btn-ghost btn-sm" type="button" data-action="cancel-live-timer" data-timer-id="${tm.id}">${icon("close")}</button>
+                      </div>
+                    </div>
+                  `,
+                  )
+                  .join("")
+              : `<p class="muted-text">Tidak ada timer berjalan.</p>`
+          }
+        </div>
       </section>
     </div>
 

@@ -16,7 +16,7 @@
 
 ## 2. Physical Windows 10/11 Hardware, Win32 & Live OAuth2 Checks
 
-All worker pipelines and HUD interactions have been verified deterministically offline (`112/112` pytest, `14/14` Vitest, `55/55` v2.0 Playwright E2E). The following physical OS/hardware/live-credential integrations require manual verification on a physical Windows 10/11 workstation:
+All worker pipelines and HUD interactions have been verified deterministically offline (`118/118` pytest, `14/14` Vitest, `61/61` v3.0 Playwright E2E). The following physical OS/hardware/live-credential integrations require manual verification on a physical Windows 10/11 workstation:
 
 | Item | Reason Deferred / Offline-Mocked | Code Path Ready? | Verification Required on Physical Windows 10/11 |
 | :--- | :--- | :--- | :--- |
