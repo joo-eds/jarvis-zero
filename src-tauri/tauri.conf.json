@@ -54,7 +54,8 @@
       "../workers/stt_parser/*.json": "workers/stt_parser/",
       "../workers/vision/*.py": "workers/vision/",
       "../workers/web_oauth/*.py": "workers/web_oauth/",
-      "../skills/**/*": "skills/"
+      "../skills/quick_calc/*": "skills/quick_calc/",
+      "../skills/password_gen/*": "skills/password_gen/"
     }
   }
 }

@@ -389,7 +389,7 @@ pub async fn execute_command(
                 "region": region,
                 "skip_screenshot_delay": true,
             }),
-            Duration::from_secs(20),
+            Duration::from_secs(25),
         );
 
         rpc_res.map_err(|e| e.to_string())

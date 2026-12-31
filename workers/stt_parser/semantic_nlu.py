@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +16,34 @@ from workers.common.db_schema import connect_jarvis_db, init_jarvis_db, utc_now_
 from workers.common.rpc import log_stderr
 from workers.stt_parser.model_manager import find_embedding_model_dir
 from workers.stt_parser.normalizer import normalize_colloquial
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def _available_commit_gb() -> float | None:
+    """Return available Windows commit/pagefile memory in GB, or None if unavailable."""
+    if sys.platform != "win32":
+        return None
+    try:
+        stat = _MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            return round(stat.ullAvailPageFile / float(1024**3), 2)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
 
 class CorrectionMemory:
@@ -143,6 +174,11 @@ class CorrectionMemory:
 class OnnxSemanticMatcher:
     """Optional offline multilingual sentence-embedding matcher (non-LLM ONNX)."""
 
+    MAX_SAMPLES_PER_INTENT = 4
+    BATCH_SIZE = 8
+    MIN_COMMIT_GB = 1.6
+    CACHE_FILENAME = "intent_centroids_v4.npz"
+
     def __init__(self, models_dir: Path | None = None) -> None:
         self.models_dir = models_dir
         self._session: Any = None
@@ -151,11 +187,48 @@ class OnnxSemanticMatcher:
         self._intent_matrix: np.ndarray = np.zeros((0, 0), dtype=np.float32)
         self.ready = False
 
+    def _select_representative_phrases(
+        self, phrases: list[tuple[str, str]]
+    ) -> tuple[list[tuple[str, str]], str]:
+        by_intent: dict[str, list[str]] = {}
+        seen: dict[str, set[str]] = {}
+        for phrase, intent in phrases:
+            clean = " ".join(str(phrase).strip().split())
+            if not clean:
+                continue
+            key = clean.lower()
+            intent_seen = seen.setdefault(intent, set())
+            if key in intent_seen:
+                continue
+            intent_seen.add(key)
+            by_intent.setdefault(intent, []).append(clean)
+
+        selected: list[tuple[str, str]] = []
+        hasher = hashlib.sha256()
+        for intent in sorted(by_intent.keys()):
+            # Pick shortest representative phrases (<= MAX_SAMPLES_PER_INTENT) for low-RAM embedding
+            cands = sorted(by_intent[intent], key=lambda s: (len(s), s.lower()))[: self.MAX_SAMPLES_PER_INTENT]
+            for text in cands:
+                selected.append((text, intent))
+                hasher.update(f"{intent}\0{text}\n".encode("utf-8"))
+        return selected, hasher.hexdigest()
+
     def load_if_available(self, phrases: list[tuple[str, str]]) -> bool:
         model_dir = find_embedding_model_dir(self.models_dir)
         if model_dir is None:
             self.ready = False
             return False
+
+        avail_commit = _available_commit_gb()
+        if avail_commit is not None and avail_commit < self.MIN_COMMIT_GB:
+            log_stderr(
+                f"Skipping ONNX semantic matcher (avail commit {avail_commit:.2f} GB < {self.MIN_COMMIT_GB:.2f} GB); "
+                "TF-IDF + RapidFuzz active",
+                worker="stt_parser",
+            )
+            self.ready = False
+            return False
+
         onnx_path = model_dir / "model_quantized.onnx"
         if not onnx_path.exists():
             onnx_path = model_dir / "onnx" / "model_quantized.onnx"
@@ -170,9 +243,12 @@ class OnnxSemanticMatcher:
             import onnxruntime as ort  # type: ignore[import-not-found]
             from tokenizers import Tokenizer  # type: ignore[import-not-found]
 
+            ort.set_default_logger_severity(3)
             opts = ort.SessionOptions()
             opts.inter_op_num_threads = 1
-            opts.intra_op_num_threads = 2
+            opts.intra_op_num_threads = 1
+            opts.enable_mem_pattern = False
+            opts.enable_cpu_mem_arena = False
             self._session = ort.InferenceSession(
                 str(onnx_path),
                 sess_options=opts,
@@ -182,10 +258,35 @@ class OnnxSemanticMatcher:
             self._tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
             self._tokenizer.enable_truncation(max_length=64)
 
-            texts = [p for p, _ in phrases]
-            labels = [lbl for _, lbl in phrases]
-            # Average normalized embedding per intent for super-fast dot product (<1 ms)
-            vecs = self._encode_batch(texts)
+            selected, dataset_sig = self._select_representative_phrases(phrases)
+            if not selected:
+                self.ready = False
+                return False
+
+            cache_path = model_dir / self.CACHE_FILENAME
+            if cache_path.exists():
+                try:
+                    cached = np.load(cache_path, allow_pickle=False)
+                    if str(cached["sig"].item()) == dataset_sig:
+                        self._intent_labels = [str(x) for x in cached["labels"].tolist()]
+                        self._intent_matrix = np.asarray(cached["matrix"], dtype=np.float32)
+                        self.ready = self._intent_matrix.size > 0 and len(self._intent_labels) > 0
+                        if self.ready:
+                            log_stderr(
+                                f"ONNX semantic matcher ready from cache ({len(self._intent_labels)} intents)",
+                                worker="stt_parser",
+                            )
+                            return True
+                except Exception as cache_exc:  # noqa: BLE001
+                    log_stderr(f"ONNX centroid cache ignored ({cache_exc})", worker="stt_parser")
+
+            texts = [p for p, _ in selected]
+            labels = [lbl for _, lbl in selected]
+            vec_chunks: list[np.ndarray] = []
+            for start in range(0, len(texts), self.BATCH_SIZE):
+                vec_chunks.append(self._encode_batch(texts[start : start + self.BATCH_SIZE]))
+            vecs = np.vstack(vec_chunks) if vec_chunks else np.zeros((0, 0), dtype=np.float32)
+
             by_intent: dict[str, list[np.ndarray]] = {}
             for lbl, v in zip(labels, vecs):
                 by_intent.setdefault(lbl, []).append(v)
@@ -200,8 +301,21 @@ class OnnxSemanticMatcher:
                 centroids.append(c.astype(np.float32))
             self._intent_matrix = np.vstack(centroids) if centroids else np.zeros((0, 0), dtype=np.float32)
             self.ready = self._intent_matrix.size > 0
+
             if self.ready:
-                log_stderr(f"ONNX semantic matcher ready ({len(self._intent_labels)} intents)", worker="stt_parser")
+                try:
+                    np.savez(
+                        cache_path,
+                        sig=np.array(dataset_sig),
+                        labels=np.array(self._intent_labels),
+                        matrix=self._intent_matrix,
+                    )
+                except Exception as save_exc:  # noqa: BLE001
+                    log_stderr(f"ONNX centroid cache write skipped: {save_exc}", worker="stt_parser")
+                log_stderr(
+                    f"ONNX semantic matcher ready ({len(self._intent_labels)} intents, {len(texts)} samples)",
+                    worker="stt_parser",
+                )
             return self.ready
         except Exception as exc:  # noqa: BLE001
             log_stderr(f"ONNX semantic matcher unavailable: {exc}", worker="stt_parser")
@@ -228,12 +342,16 @@ class OnnxSemanticMatcher:
         return (pooled / norms).astype(np.float32)
 
     def rank(self, text: str, top_k: int = 3) -> list[tuple[str, float]]:
-        if not self.ready or not text.strip():
+        if not self.ready or not text.strip() or self._session is None or self._tokenizer is None:
             return []
-        vec = self._encode_batch([text])[0]
-        scores = self._intent_matrix @ vec
-        idxs = np.argsort(-scores)[:top_k]
-        return [(self._intent_labels[int(i)], float(max(0.0, min(1.0, scores[int(i)])))) for i in idxs]
+        try:
+            vec = self._encode_batch([text])[0]
+            scores = self._intent_matrix @ vec
+            idxs = np.argsort(-scores)[:top_k]
+            return [(self._intent_labels[int(i)], float(max(0.0, min(1.0, scores[int(i)])))) for i in idxs]
+        except Exception as exc:  # noqa: BLE001
+            log_stderr(f"ONNX semantic rank failed: {exc}", worker="stt_parser")
+            return []
 
 
 def detect_math_expression(text: str) -> str | None:

@@ -6,6 +6,7 @@ import heapq
 import importlib.util
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -130,6 +131,14 @@ class RegexRuleEngine:
             # v3.0 Smalltalk / greetings (exact/short only so real commands are never shadowed)
             (re.compile(r"^(?:halo|hai|hi|hey|hello|selamat\s+(?:pagi|siang|sore|malam)|(?:pagi|siang|sore|malam)\s+jarvis|good\s+(?:morning|afternoon|evening)|apa\s+kabar|gimana\s+kabar(?:nya)?|how\s+are\s+you|terima\s+kasih|makasih(?:\s+(?:ya|jarvis))?|thanks|thank\s+you|oke\s+makasih|siapa\s+kamu|who\s+are\s+you|mantap\s+jarvis|keren\s+banget)(?:\s+jarvis)?$", re.I), "greeting_smalltalk", 0.98),
 
+            # v4.0 Weather, Stopwatch, Password Generator, Folder Open (before app_open!)
+            (re.compile(r"\b(?:cek\s+cuaca|cuaca\s+(?:hari\s+ini|sekarang|di\s+\w+|\w+)|info\s+cuaca|ramalan\s+cuaca|suhu\s+(?:saat\s+ini|sekarang|udara)|apakah\s+hari\s+ini\s+hujan|panas\s+gak\s+hari\s+ini|weather(?:\s+(?:today|forecast|in\s+\w+))?|check\s+weather|current\s+temperature|what\s+is\s+the\s+temperature)\b", re.I), "weather_check", 0.97),
+            (re.compile(r"\b(?:(?:stop|hentikan|matikan|matiin|berhenti|selesai|akhiri|pause|freeze)\s+stopwatch|stopwatch\s+stop)\b", re.I), "stopwatch_stop", 0.98),
+            (re.compile(r"\b(?:(?:cek|status|lihat|tampilkan|check)\s+stopwatch|stopwatch\s+(?:status|berapa\s+lama|udah\s+jalan)|waktu\s+stopwatch|elapsed\s+stopwatch|berapa\s+detik\s+stopwatch)\b", re.I), "stopwatch_status", 0.98),
+            (re.compile(r"\b(?:(?:mulai|start|hidupkan|jalankan|bikin|nyalakan|nyalain|aktifkan|begin)\s+(?:a\s+)?stopwatch|stopwatch\s+mulai|hitung\s+waktu\s+maju)\b", re.I), "stopwatch_start", 0.98),
+            (re.compile(r"\b(?:(?:buat(?:kan)?|bikin|generate|create|random)\s+(?:strong\s+|new\s+)?(?:password|passphrase|kata\s+sandi|sandi\s+aman)|password\s+generator|kata\s+sandi\s+acak)\b", re.I), "password_gen", 0.97),
+            (re.compile(r"\b(?:(?:buka|open|tampilkan|masuk)\s+(?:folder\s+)?(?:downloads?|unduhan|dokumen|documents?|desktop|pictures?|gambar|videos?|musik|music|vault)|open\s+(?:downloads?|documents?|desktop|pictures?|vault)\s+folder)\b", re.I), "folder_open", 0.98),
+
             # v3.0 Timers & relative alarms (BEFORE reminder_snooze & reminder_create!)
             (re.compile(r"\b(?:(?:sisa\s+(?:waktu\s+)?)?timer(?:\s+nya)?\s+(?:sisa|tinggal)\s+berapa|cek\s+(?:sisa\s+)?timer|status\s+timer|daftar\s+timer|lihat\s+timer(?:\s+aktif)?|show\s+active\s+timers?|list\s+timers?|check\s+timer|timer\s+status|time\s+(?:left|remaining)\s+on\s+timer|sisa\s+hitung\s+mundur|cek\s+hitung\s+mundur)\b", re.I), "timer_status", 0.98),
             (re.compile(r"\b(?:(?:batalkan|batalin|stop|hentikan|matikan|matiin|hapus|clear|reset|cancel)\s+(?:semua\s+|all\s+)?(?:timer|hitung\s+mundur|countdown)|timer\s+stop)\b", re.I), "timer_cancel", 0.98),
@@ -236,33 +245,66 @@ class RegexRuleEngine:
 
 
 class FuzzyMatcher:
-    """Layer 2: rapidfuzz if installed, else pure-Python token-sort + Damerau-Levenshtein."""
+    """Layer 2: rapidfuzz (C++ process.extract) if installed, else pure-Python token-sort + Damerau-Levenshtein."""
 
     def __init__(self, phrases: list[tuple[str, str]], threshold: float = FUZZY_THRESHOLD) -> None:
         self.threshold = float(threshold)
         self._entries: list[tuple[str, str, set[str], set[str]]] = []
+        self._rf_phrases: list[str] = []
+        self._rf_intents: list[str] = []
         for phrase, intent in phrases:
             norm = _normalize_text(phrase)
             if norm:
                 toks = set(norm.split())
                 bigrams = {norm[i : i + 2] for i in range(max(0, len(norm) - 1))}
                 self._entries.append((norm, intent, toks, bigrams))
+                self._rf_phrases.append(norm)
+                self._rf_intents.append(intent)
         self._rf_fuzz: Any = None
+        self._rf_process: Any = None
         if _HAS_RAPIDFUZZ:
             from rapidfuzz import fuzz as rf_fuzz  # type: ignore[import-not-found]
+            from rapidfuzz import process as rf_process  # type: ignore[import-not-found]
 
             self._rf_fuzz = rf_fuzz
+            self._rf_process = rf_process
 
     def match(self, text: str) -> list[tuple[str, float]]:
         norm = _normalize_text(text)
         if not norm:
             return []
-        if self._rf_fuzz is not None:
+        if self._rf_fuzz is not None and self._rf_process is not None:
             scores_by_intent: dict[str, float] = {}
-            for phrase, intent, _, _ in self._entries:
-                s = float(self._rf_fuzz.token_sort_ratio(norm, phrase))
+            hits_sort = self._rf_process.extract(
+                norm,
+                self._rf_phrases,
+                scorer=self._rf_fuzz.token_sort_ratio,
+                limit=8,
+                score_cutoff=self.threshold - 15.0,
+            )
+            for _phrase, score, idx in hits_sort:
+                intent = self._rf_intents[idx]
+                s = float(score)
                 if s > scores_by_intent.get(intent, 0.0):
                     scores_by_intent[intent] = s
+            # Only pay for token_set_ratio when token_sort_ratio didn't already clear the threshold
+            if not scores_by_intent or max(scores_by_intent.values()) < self.threshold:
+                q_len = len(norm)
+                hits_set = self._rf_process.extract(
+                    norm,
+                    self._rf_phrases,
+                    scorer=self._rf_fuzz.token_set_ratio,
+                    limit=12,
+                    score_cutoff=self.threshold - 5.0,
+                )
+                for phrase, score, idx in hits_set:
+                    p_len = len(phrase)
+                    if min(q_len, p_len) / max(1, max(q_len, p_len)) < 0.55:
+                        continue
+                    intent = self._rf_intents[idx]
+                    s = float(score) * 0.94
+                    if s > scores_by_intent.get(intent, 0.0):
+                        scores_by_intent[intent] = s
             return sorted(scores_by_intent.items(), key=lambda kv: kv[1], reverse=True)
 
         # Fast pre-filter using character bigram Jaccard -> run Damerau-Levenshtein only on top-12 candidates
@@ -456,6 +498,7 @@ class ThreeLayerParser:
         db_path: Path | None = None,
         models_dir: Path | None = None,
         skills_dir: Path | None = None,
+        async_onnx: bool = True,
     ) -> None:
         self.dataset_path = dataset_path or DATASET_PATH
         self.disambiguate_threshold = float(disambiguate_threshold)
@@ -500,12 +543,20 @@ class ThreeLayerParser:
         self.fuzzy_matcher = FuzzyMatcher(expanded_phrases, threshold=self.fuzzy_threshold)
         self.classifier = TfIdfLogRegClassifier()
         fit_ms = self.classifier.fit(phrases)
-        self.onnx_matcher.load_if_available(phrases)
+        if async_onnx:
+            threading.Thread(
+                target=self.onnx_matcher.load_if_available,
+                args=(phrases,),
+                name="jarvis-onnx-nlu",
+                daemon=True,
+            ).start()
+        else:
+            self.onnx_matcher.load_if_available(phrases)
         self.slot_extractor = SlotExtractor(required_slots_map=required_slots_map)
         self._last_top_3: list[dict[str, Any]] = []
         log_stderr(
             f"ThreeLayerParser ready ({len(self.intent_meta)} intents, {len(phrases)} examples, "
-            f"fit={fit_ms:.1f}ms, backend={self.classifier.backend_name}, onnx={self.onnx_matcher.ready})",
+            f"fit={fit_ms:.1f}ms, backend={self.classifier.backend_name}, onnx={self.onnx_matcher.ready}, async_onnx={async_onnx})",
             worker="stt_parser",
         )
 
