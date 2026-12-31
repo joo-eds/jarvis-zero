@@ -87,20 +87,21 @@ class ClapFeatures:
     def passes_basic_gate(
         self,
         ambient_rms: float,
-        sensitivity_multiplier: float = 4.0,
-        min_peak_rms: float = 0.08,
-        min_band_ratio: float = 0.35,
-        max_duration_ms: float = 175.0,
-        max_pre_onset_ratio: float = 0.32,
+        sensitivity_multiplier: float = 3.2,
+        min_peak_rms: float = 0.018,
+        min_band_ratio: float = 0.24,
+        max_duration_ms: float = 240.0,
+        max_pre_onset_ratio: float = 0.36,
+        min_duration_ms: float = 8.0,
     ) -> bool:
         min_rms = max(min_peak_rms, ambient_rms * sensitivity_multiplier)
         if self.peak < min_rms:
             return False
-        if self.rms < min_rms * 0.12:
+        if self.rms < min_rms * 0.10:
             return False
         if self.band_ratio_1k_4k < min_band_ratio:
             return False
-        if self.duration_ms > max_duration_ms or self.duration_ms < 8.0:
+        if self.duration_ms > max_duration_ms or self.duration_ms < min_duration_ms:
             return False
         if self.pre_onset_ratio > max_pre_onset_ratio:
             return False
@@ -151,12 +152,15 @@ def extract_clap_features(window: np.ndarray, sample_rate: int = SAMPLE_RATE) ->
     else:
         duration_ms = 0.0
 
-    # Slice around impulse for spectral analysis (N_FFT = 1024 samples = 64 ms at 16 kHz).
+    # Slice around impulse for spectral analysis with Dynamic Gain Normalization (distance-invariant MFCC)
     half_pre = int(0.008 * sample_rate)
     slice_start = max(0, peak_idx - half_pre)
     slice_end = min(arr.size, slice_start + N_FFT)
     spec_seg = np.zeros(N_FFT, dtype=np.float64)
     seg_data = arr[slice_start:slice_end]
+    seg_peak = float(np.max(np.abs(seg_data))) if seg_data.size else 0.0
+    if seg_peak > 1e-9:
+        seg_data = seg_data / seg_peak
     spec_seg[: seg_data.size] = seg_data
     spec_seg *= np.hanning(N_FFT)
 

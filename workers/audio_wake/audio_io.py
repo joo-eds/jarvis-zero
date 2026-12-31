@@ -28,10 +28,38 @@ class AudioInputManager:
         self._stop_event = threading.Event()
         self._loopback_rms = 0.0
         self._device_name = "headless-virtual"
+        self._device_index: int | None = None
+        self._switch_requested = False
         self._mic_available = False
         self._loopback_available = False
         self._thread: threading.Thread | None = None
         self._loopback_thread: threading.Thread | None = None
+
+    @staticmethod
+    def list_devices() -> list[dict[str, object]]:
+        try:
+            import sounddevice as sd  # type: ignore[import-not-found]
+
+            default_idx = sd.default.device[0]
+            out: list[dict[str, object]] = []
+            for idx, info in enumerate(sd.query_devices()):
+                if int(info.get("max_input_channels", 0)) > 0:
+                    out.append(
+                        {
+                            "index": int(idx),
+                            "name": str(info.get("name", f"Microphone {idx}")),
+                            "channels": int(info.get("max_input_channels", 1)),
+                            "is_default": idx == default_idx,
+                        }
+                    )
+            return out
+        except Exception:  # noqa: BLE001
+            return []
+
+    def select_device(self, device_index: int | None) -> dict[str, object]:
+        self._device_index = device_index
+        self._switch_requested = True
+        return {"device_index": self._device_index, "device_name": self._device_name}
 
     @property
     def status(self) -> dict[str, object]:
@@ -71,11 +99,12 @@ class AudioInputManager:
 
         while not self._stop_event.is_set():
             try:
-                default_idx = sd.default.device[0]
-                if default_idx is None or default_idx < 0:
+                target_idx = self._device_index if self._device_index is not None else sd.default.device[0]
+                if target_idx is None or target_idx < 0:
                     raise RuntimeError("No default input microphone found")
-                dev_info = sd.query_devices(default_idx)
-                self._device_name = str(dev_info.get("name", f"Device {default_idx}"))
+                self._switch_requested = False
+                dev_info = sd.query_devices(target_idx)
+                self._device_name = str(dev_info.get("name", f"Device {target_idx}"))
                 self._mic_available = True
                 log_stderr(f"Opened microphone: {self._device_name}")
 
@@ -86,7 +115,7 @@ class AudioInputManager:
                     self._on_frame(mono, time.monotonic(), self._loopback_rms)
 
                 with sd.InputStream(
-                    device=default_idx,
+                    device=target_idx,
                     samplerate=self._sample_rate,
                     channels=1,
                     dtype="float32",
@@ -95,11 +124,14 @@ class AudioInputManager:
                 ):
                     last_check = time.monotonic()
                     while not self._stop_event.wait(0.25):
+                        if self._switch_requested:
+                            log_stderr("Switching microphone device")
+                            break
                         # Periodic hot-plug check: re-open stream if Windows default mic changes.
-                        if time.monotonic() - last_check >= 2.0:
+                        if self._device_index is None and time.monotonic() - last_check >= 2.0:
                             last_check = time.monotonic()
                             current_idx = sd.default.device[0]
-                            if current_idx != default_idx:
+                            if current_idx != target_idx:
                                 log_stderr("Default microphone changed; rebinding stream")
                                 break
             except Exception as exc:  # noqa: BLE001

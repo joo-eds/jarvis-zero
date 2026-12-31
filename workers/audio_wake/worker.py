@@ -22,6 +22,7 @@ from workers.audio_wake.dsp import (
 from workers.audio_wake.gestures import GestureConfig, GestureDetector, make_synthetic_snap
 from workers.audio_wake.speaker_id import SpeakerVerifier
 from workers.audio_wake.trainer import ClapTrainingSession
+from workers.audio_wake.wakeword import LocalWakeWordDetector
 from workers.common.paths import resolve_paths
 from workers.common.rpc import JsonRpcServer, log_stderr
 
@@ -48,6 +49,7 @@ class AudioWakeWorker:
 
         self.detector = ClapDetector(config=ClapConfig(), profile=profile)
         self.gesture_detector = GestureDetector(config=GestureConfig())
+        self.wakeword_detector = LocalWakeWordDetector()
         self.speaker_verifier = SpeakerVerifier(
             profile_path=self.paths.config_dir / "speaker_profile.json",
             db_path=self.paths.jarvis_db,
@@ -77,6 +79,11 @@ class AudioWakeWorker:
         self.rpc.register("gesture.configure", self._handle_gesture_configure)
         self.rpc.register("audio.inject_test_triple_clap", self._handle_inject_triple_clap)
         self.rpc.register("audio.inject_test_snap_pair", self._handle_inject_snap_pair)
+        self.rpc.register("audio.mark_false_trigger", self._handle_mark_false_trigger)
+        self.rpc.register("audio.list_devices", self._handle_list_devices)
+        self.rpc.register("audio.select_device", self._handle_select_device)
+        self.rpc.register("trainer.start_negative", self._handle_trainer_negative)
+        self.rpc.register("wakeword.configure", self._handle_wakeword_configure)
         self.rpc.register("shutdown", self._handle_shutdown)
 
     def _next_sim_time(self, advance_s: float = 0.0) -> float:
@@ -108,7 +115,7 @@ class AudioWakeWorker:
             self._fft_ring = np.roll(self._fft_ring, -n)
             self._fft_ring[-n:] = arr[-n:]
 
-            if self.trainer.state in ("calibrating_noise", "capturing", "live_test"):
+            if self.trainer.state in ("calibrating_noise", "capturing", "capturing_negative", "live_test"):
                 update = self.trainer.process_frame(arr, timestamp_s=timestamp_s)
                 if update is not None:
                     self.rpc.notify("trainer.progress", update)
@@ -279,8 +286,8 @@ class AudioWakeWorker:
         return {"injected": True, "events": events, "trainer": self.trainer.snapshot()}
 
     def _handle_trainer_start(self, params: dict[str, Any]) -> dict[str, Any]:
-        noise_duration_s = float(params.get("noise_duration_s", 3.0))
-        target_pairs = int(params.get("target_pairs", 8))
+        noise_duration_s = float(params.get("noise_duration_s", 2.0))
+        target_pairs = int(params.get("target_pairs", 6))
         self.trainer = ClapTrainingSession(
             profile_path=self.paths.clap_profile,
             noise_duration_s=max(0.3, min(10.0, noise_duration_s)),
@@ -289,6 +296,55 @@ class AudioWakeWorker:
         snap = self.trainer.start_noise_calibration()
         self.rpc.notify("trainer.progress", {"phase": "noise_started", **snap})
         return snap
+
+    def _handle_trainer_negative(self, params: dict[str, Any]) -> dict[str, Any]:
+        dur = float(params.get("duration_s", 2.0))
+        snap = self.trainer.start_negative_capture(duration_s=dur)
+        self.rpc.notify("trainer.progress", {"phase": "negative_started", **snap})
+        return snap
+
+    def _handle_mark_false_trigger(self, _params: dict[str, Any]) -> dict[str, Any]:
+        mfccs = list(self.detector.last_pair_mfccs)
+        if not mfccs:
+            return {"added": 0, "message": "Belum ada pemicu tepukan terakhir."}
+        if self.detector.profile is None:
+            if self.paths.clap_profile.exists():
+                self.detector.profile = ClapProfile.load(self.paths.clap_profile)
+            else:
+                self.detector.profile = ClapProfile(
+                    mfcc_centroid=[round(float(v), 6) for v in mfccs[0]],
+                    mean_band_ratio=0.35,
+                    mean_interval_ms=300.0,
+                    mean_peak_db=-12.0,
+                    ambient_rms=self.detector.noise_floor.ambient_rms,
+                    noise_floor_db=self.detector.noise_floor.noise_floor_db,
+                    similarity_threshold=0.65,
+                    samples_trained=0,
+                    version=2,
+                )
+        for vec in mfccs:
+            self.detector.profile.add_negative_sample(vec)
+        self.detector.profile.save(self.paths.clap_profile)
+        self.detector.last_pair_mfccs = []
+        return {
+            "added": len(mfccs),
+            "negative_count": len(self.detector.profile.negative_templates),
+            "message": "Suara tersebut ditandai bukan tepukan dan diblokir.",
+        }
+
+    def _handle_list_devices(self, _params: dict[str, Any]) -> dict[str, Any]:
+        return {"devices": self.audio.list_devices()}
+
+    def _handle_select_device(self, params: dict[str, Any]) -> dict[str, Any]:
+        raw = params.get("device_index")
+        idx = int(raw) if raw is not None else None
+        return self.audio.select_device(idx)
+
+    def _handle_wakeword_configure(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self.wakeword_detector.configure(
+            enabled=params.get("enabled"),
+            phrase=params.get("phrase"),
+        )
 
     def _handle_trainer_capture(self, _params: dict[str, Any]) -> dict[str, Any]:
         snap = self.trainer.start_clap_capture()
