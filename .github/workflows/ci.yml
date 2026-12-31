@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify-linux:
@@ -34,7 +39,7 @@ jobs:
         run: |
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install numpy pytest fastapi uvicorn websockets pillow
+          .venv/bin/pip install numpy pytest fastapi uvicorn websockets pillow python-docx httpx beautifulsoup4 lxml PyMuPDF qrcode cryptography onnxruntime psutil mss openpyxl opencv-python-headless watchdog
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -53,17 +58,12 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Audit zero stdout print() in workers
-        run: |
-          if grep -rnE '\bprint\s*\(' workers/audio_wake workers/common; then
-            echo "ERROR: Found print() on stdout in worker runtime"
-            exit 1
-          fi
-
       - name: Run canonical verification pipeline
-        run: ./scripts/verify.sh
+        run: |
+          chmod +x scripts/verify.sh
+          ./scripts/verify.sh
 
-  check-windows:
+  verify-windows:
     name: Verify Rust Core + Tauri Windows Compilation (Windows)
     runs-on: windows-latest
     steps:
@@ -80,7 +80,7 @@ jobs:
         run: |
           python -m venv .venv
           .\.venv\Scripts\python.exe -m pip install --upgrade pip
-          .\.venv\Scripts\python.exe -m pip install numpy pytest
+          .\.venv\Scripts\python.exe -m pip install -r workers\requirements-windows.txt pytest
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -88,12 +88,8 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Build frontend dist
-        run: |
-          npm ci
-          npm run typecheck
-          npm run test
-          npm run build
+      - name: Install frontend dependencies
+        run: npm ci
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -103,12 +99,37 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Run Python worker tests on Windows
+      - name: Run Windows verification script
         shell: pwsh
-        run: .\.venv\Scripts\pytest.exe workers\tests -v
+        run: .\scripts\verify-windows.ps1
 
-      - name: Test jarvis-core & check Tauri Windows Win32 build
-        shell: pwsh
+  e2e-hud:
+    name: E2E Playwright Chromium + 7-Axis HUD Audit (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Create .venv and install Python deps + Playwright Chromium
         run: |
-          cargo test --manifest-path src-tauri\Cargo.toml -p jarvis-core
-          cargo check --manifest-path src-tauri\Cargo.toml
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install numpy pytest fastapi uvicorn websockets pillow python-docx httpx beautifulsoup4 lxml PyMuPDF qrcode cryptography onnxruntime psutil mss openpyxl opencv-python-headless watchdog playwright
+          .venv/bin/python -m playwright install --with-deps chromium
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Playwright E2E + 7-Axis Anti-Slop DOM audit
+        run: .venv/bin/python scripts/audit_hud_e2e.py

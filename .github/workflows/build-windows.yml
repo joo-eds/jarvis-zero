@@ -1,0 +1,115 @@
+name: Build Windows Desktop (Tauri v2 NSIS)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-nsis:
+    name: Build Tauri v2 Windows EXE + NSIS Installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install & build frontend bundle
+        shell: pwsh
+        run: |
+          npm ci
+          npm run typecheck
+          npm run test
+          npm run build
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build Tauri v2 Windows binary & NSIS installer
+        shell: pwsh
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: Package release installer & portable archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = "dist-release"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          $nsisFiles = Get-ChildItem -Path "src-tauri\target\release\bundle\nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
+          if (-not $nsisFiles) {
+              throw "No NSIS installer .exe found in src-tauri\target\release\bundle\nsis"
+          }
+          foreach ($f in $nsisFiles) {
+              Copy-Item -Path $f.FullName -Destination $out -Force
+          }
+
+          $stage = "portable-stage"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "src-tauri\target\release\jarvis-zero.exe" "$stage\jarvis-zero.exe" -Force
+          Copy-Item "README.md" "$stage\README.md" -Force
+          New-Item -ItemType Directory -Force -Path "$stage\scripts" | Out-Null
+          Copy-Item "scripts\setup-windows.ps1" "$stage\scripts\setup-windows.ps1" -Force
+
+          New-Item -ItemType Directory -Force -Path "$stage\workers" | Out-Null
+          Copy-Item "workers\__init__.py" "$stage\workers\__init__.py" -Force
+          Copy-Item "workers\requirements-windows.txt" "$stage\workers\requirements-windows.txt" -Force
+          $workerDirs = @(
+              "audio_wake", "automation", "common", "devtools",
+              "knowledge", "productivity", "stt_parser", "vision", "web_oauth"
+          )
+          foreach ($d in $workerDirs) {
+              $srcDir = "workers\$d"
+              $dstDir = "$stage\workers\$d"
+              New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+              Get-ChildItem -Path $srcDir -File | Where-Object { $_.Extension -in @(".py", ".json") } | ForEach-Object {
+                  Copy-Item $_.FullName -Destination $dstDir -Force
+              }
+          }
+
+          New-Item -ItemType Directory -Force -Path "$stage\skills" | Out-Null
+          Get-ChildItem -Path "skills" -Directory | ForEach-Object {
+              $dstSkill = "$stage\skills\$($_.Name)"
+              New-Item -ItemType Directory -Force -Path $dstSkill | Out-Null
+              Get-ChildItem -Path $_.FullName -File | Where-Object { $_.Extension -in @(".py", ".json", ".md") } | ForEach-Object {
+                  Copy-Item $_.FullName -Destination $dstSkill -Force
+              }
+          }
+
+          Compress-Archive -Path "$stage\*" -DestinationPath "$out\JARVIS-Zero-Windows-x64-Portable.zip" -Force
+          Remove-Item -Recurse -Force $stage
+          Get-ChildItem $out | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Zero-Windows-x64-Release
+          path: dist-release/*
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-release/*
+          generate_release_notes: true

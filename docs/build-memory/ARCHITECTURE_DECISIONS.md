@@ -2,13 +2,13 @@
 
 ## ADR-001: Tauri v2 (Rust + WebView2) Core + Isolated Python Skill Workers
 - **Context:** Q1–Q3 require a high-craft *Iron Man Holo* UI, hot-standby responsiveness (200–400 MB RAM budget), auto-start tray operation, and modular process isolation so a crashing skill never kills the assistant.
-- **Decision:** Run the daemon, tray, global hotkey, scheduler, telemetry, and SQLite layer inside Rust/Tauri v2 (`jarvis-core` + `src-tauri`). Run domain workers (`audio_wake` in Phase 1; `stt_parser`, `productivity`, `vision`, `web_oauth` in Phases 2–4) as separate supervised Python subprocesses.
-- **Consequences:** Native OS control and low shell memory overhead in Rust; rapid DSP, STT, DOCX, OCR, and web library ecosystem in Python; bounded auto-restart isolation in `WorkerSupervisor`.
+- **Decision:** Run the daemon, tray, global hotkey, telemetry, and SQLite layer inside Rust/Tauri v2 (`jarvis-core` + `src-tauri`). Run domain workers (`audio_wake`, `stt_parser`, `productivity`, `vision`, `web_oauth`, `knowledge`, `automation`, `devtools`) plus `dispatcher` as separate supervised Python subprocesses.
+- **Consequences:** Native OS control and low shell memory overhead in Rust; rapid DSP, STT, DOCX, OCR, RAG, and web library ecosystem in Python; bounded auto-restart isolation in `WorkerSupervisor`.
 
 ## ADR-002: NDJSON JSON-RPC 2.0 Over Stdio
 - **Context:** Workers must communicate bidirectionally with both the Rust daemon and the dev preview bridge without opening listening ports on the host machine.
-- **Decision:** Line-delimited JSON-RPC 2.0 (`stdin` requests, `stdout` responses/notifications, `stderr`-only logging). No random print statements allowed on `stdout`.
-- **Consequences:** Zero local port conflicts, easy subprocess integration testing, strict framing, deterministic shutdown on EOF/SIGTERM.
+- **Decision:** Line-delimited JSON-RPC 2.0 (`stdin` requests, `stdout` responses/notifications, `stderr`-only logging via `log_stderr`). No `print()` statements allowed on `stdout` anywhere inside `workers/` runtime packages or `skills/`.
+- **Consequences:** Zero local port conflicts, easy subprocess integration testing, strict framing, deterministic shutdown on `shutdown` / EOF via `JsonRpcServer.stop_event`.
 
 ## ADR-003: Pure NumPy DSP Gate + 13-dim MFCC Double-Clap Detector
 - **Context:** Q11–Q13 and Q20 require recognizing a user's trained double-clap ("prok prok") while rejecting desk thuds, sustained speech/music, loud speaker playback, and variable room noise — with zero LLM/cloud dependencies.
@@ -18,21 +18,52 @@
   3. Spectral band ratio (`1–4 kHz` energy / total energy) to reject low-frequency desk thuds.
   4. 26-band Mel filterbank (300–7600 Hz) + log-power + DCT-II yielding an L2-normalized 13-dim MFCC fingerprint matched by cosine similarity against `clap_profile.json`.
   5. Double-clap interval window `150–650 ms`, cooldown `1500 ms`, and WASAPI loopback suppression factor.
-- **Consequences:** Zero heavy ML runtime or C++ compiler requirements for Phase 1; works identically on Linux tests and Windows live mic; sub-millisecond per-frame processing.
+- **Consequences:** Zero heavy ML runtime or C++ compiler requirements for Phase 1; works identically across Linux/Windows tests and live mic; sub-millisecond per-frame processing.
 
 ## ADR-004: Capture `prev_hwnd` Before HUD Focus Steal
-- **Context:** Q46 demands the HUD always grabs keyboard focus on summon; Q58 (Phase 3) requires Auto-Type (`SendInput`) to type into the previously focused application.
-- **Decision:** Capture `GetForegroundWindow()` into daemon state **before** showing/focusing the Tauri HUD window. On Linux builds, expose the same trait/interface with a safe no-op stub.
-- **Consequences:** Guarantees clean focus restoration in Phase 3 without retrofitting summon logic later.
+- **Context:** Q46 demands the HUD always grabs keyboard focus on summon; Q58 requires Auto-Type (`SendInput`) to type into the previously focused application.
+- **Decision:** Capture `GetForegroundWindow()` into `AppState.prev_hwnd` **before** showing/focusing the Tauri HUD window. On Linux builds, expose the same interface with a safe no-op stub.
+- **Consequences:** Guarantees clean focus restoration before `SendInput` keystroke simulation.
 
-## ADR-005: Hybrid Local Storage (SQLite WAL + FTS5 + Vault Folder + Future DPAPI)
-- **Context:** Q5, Q6, Q10, and Q51–Q55 demand fast full-text search, crash-safe reminders, GUI-driven configuration, and easily browsable local files without cloud sync.
-- **Decision:** Keep all settings in `config/settings.sqlite` (WAL), structured metadata/indexes/logs in `data/jarvis.db` (WAL + FTS5 virtual tables), clap fingerprint in `config/clap_profile.json`, and user files under `Vault/{notes,screenshots,docs,clips,exports,trash}`. Reserve `data/oauth.vault` (encrypted with Windows DPAPI) for Phase 4 Google Calendar, Google Docs, and Spotify OAuth2 tokens.
+## ADR-005: Hybrid Local Storage (SQLite WAL + FTS5 + Vault Folder + Windows DPAPI)
+- **Context:** Q5, Q6, Q10, and Q51–Q78 demand fast full-text search, crash-safe reminders, GUI-driven configuration, knowledge vectors, automation logs, and easily browsable local files without cloud sync.
+- **Decision:** Keep all settings in `config/settings.sqlite` (WAL), structured metadata/indexes/logs/RAG/DAG tables in `data/jarvis.db` (WAL + FTS5 virtual tables + `busy_timeout=5000` + `foreign_keys=ON`), clap/speaker fingerprints in `config/{clap,speaker}_profile.json`, user files under `Vault/{notes,screenshots,docs,clips,exports,trash}`, and OAuth2 refresh tokens in `data/oauth.vault` encrypted via Windows DPAPI.
+- **Consequences:** Single canonical DDL in `workers/common/db_schema.py` mirrored in `src-tauri/crates/jarvis-core/src/db.rs` prevents schema drift and keeps all writes crash-safe.
 
 ## ADR-006: Anti-Slop Obsidian-Navy Aerospace Holo UI (Vanilla TS + CSS)
-- **Context:** Q41 requests *True Iron Man Holo* (grid, arc ring, chamfer/hex corners, cyan-blue glow). `anti-slop-design` prohibits purple/indigo AI blobs, raw emoji icons, duplicate metrics, vanity stats, and sluggish animations. `web-app-development` specifies Vanilla CSS without Tailwind.
-- **Decision:** Deep obsidian-navy translucent surfaces (`rgba(5,10,16,0.90)`), electric cyan `#00e5ff` & steel blue `#38bdf8` accents, `clip-path` chamfered corners, crisp 1.5px stroke inline SVGs, max 2 fonts (`Space Grotesk` + `JetBrains Mono` with `tabular-nums`), strict 1-to-3 hierarchy, 8-state buttons, Emil Kowalski motion timings (`0ms` high-freq, `140ms cubic-bezier(0.23,1,0.32,1)`, `:active scale(0.97)`), and `requestAnimationFrame` cancellation when hidden/idle.
+- **Context:** Q41 requests *True Iron Man Holo* (grid, arc ring, chamfer/hex corners, cyan-blue glow). `anti-slop-design` prohibits purple/indigo AI blobs, raw emoji icons, duplicate metrics, vanity stats, and sluggish animations.
+- **Decision:** Deep obsidian-navy translucent surfaces (`rgba(5,10,16,0.90)`), electric cyan `#00e5ff` & steel blue `#38bdf8` accents, `clip-path` chamfered corners, crisp `1.65px` stroke inline SVGs (`icons.ts`), max 2 fonts (`Space Grotesk` + `JetBrains Mono` with `tabular-nums`), compact sub-tabs on dense views (`Automation`, `Dev & Skills`), 8-state buttons, `0ms` high-freq transitions, `140ms cubic-bezier(0.23,1,0.32,1)` standard transitions, `:active scale(0.97)`, and `requestAnimationFrame` cancellation when hidden.
 
-## ADR-007: Live Verification via `dev_bridge.py` on Linux VM
-- **Context:** This development VM runs Linux without a physical microphone, GUI monitor, or Windows Win32/WebView2 runtime.
-- **Decision:** Provide `scripts/dev_bridge.py` (FastAPI + WebSocket) hosting the exact same Python `audio_wake` worker and SQLite files so the browser subagent can verify real end-to-end HUD behavior and visual polish at `1440x900`, while explicitly tracking Windows-only runtime checks in `DEFERRALS.md`.
+## ADR-007: Live Verification via `dev_bridge.py` + Playwright E2E Audit
+- **Context:** Automated headless browser verification must exercise the real Python worker fleet and SQLite database both on Linux CI and Windows dev hosts.
+- **Decision:** `scripts/dev_bridge.py` (FastAPI + WebSocket) supervises the exact same Python workers and `CommandDispatcher` as the Tauri daemon, enabling `scripts/audit_hud_e2e.py` (Playwright Chromium) to verify all 7 HUD views, sub-tabs, modals, and Sticky Holo mode at `1440×900` and `900×640` with zero console/page/HTTP errors.
+
+## ADR-008: Phase 2 Pure-NumPy 3-Layer NLP & Deterministic VAD with Optional Fast-Path Accelerators
+- **Context:** Python 3.14 Windows environments may not have C-extension wheels pre-installed for `faster-whisper`, `rapidfuzz`, or `scikit-learn`, yet the zero-LLM voice/intent pipeline (`stt_parser`) must always achieve `<5 ms` latency, `>=95%` bilingual ID/EN accuracy, and `2.0s` VAD countdown reliability offline.
+- **Decision:** Implement dual-path engines in `workers/stt_parser/`:
+  1. `SileroVadSession` uses `onnxruntime` + `models/silero_vad.onnx` when cached and falls back deterministically to calibrated RMS + zero-crossing energy detection with identical `2.0s` countdown, `0.4s` no-speech guard, and `Enter`/`Esc` semantics.
+  2. `OfflineTranscriber` uses `faster-whisper` INT8 when installed & model cached, with a deterministic acoustic/WAV-fixture adapter and short-lived shared-mic capture (never opening a competing standby stream against `audio_wake`).
+  3. `ThreeLayerParser` chains `RegexRuleEngine` → `FuzzyMatcher` (`rapidfuzz` when available, else pure-Python Damerau-Levenshtein + token-sort) → `TfIdfLogRegClassifier` (`sklearn` when available, else pure-NumPy char 3–5 + word 1–2 n-gram TF-IDF + softmax Logistic Regression trained on `intents_dataset.json` in `<50 ms`, inference `<1 ms`).
+- **Consequences:** Zero build-tool fragility on Python 3.14, `<5 ms` deterministic classification, and automatic upgrade when optional accelerator packages are present.
+
+## ADR-009: Phase 3–4 Local Productivity, Vision & 64-bit Pointer-Safe DPAPI OAuth2 Vault
+- **Context:** Daily productivity, OCR/QR, web intelligence, and Google/Spotify OAuth2 require strict safety guardrails, memory discipline within the `200–400 MB` hot-standby budget, and 64-bit Python `ctypes` safety on Windows.
+- **Decision:**
+  1. Lazily import heavy libraries (`fitz`, `docx`, `openpyxl`, `cv2`, `dxcam`) inside the handlers that use them and run low-frequency workers lazily in `dev_bridge.py`.
+  2. Use canonical UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) for `reminders` so SQLite string comparisons (`due_at <= ?`) never suffer timezone skew.
+  3. Enforce `prev_hwnd != 0 && prev_hwnd != self_hwnd`, `VK_RETURN` mapping for newlines, `Esc` polling kill-switch, and mandatory confirmation for `>100` char `autotype`.
+  4. In `oauth_dpapi.py`, declare explicit `DATA_BLOB(ctypes.Structure)` and full `argtypes`/`restype` on `crypt32.CryptProtectData`, `crypt32.CryptUnprotectData`, and `kernel32.LocalFree` (`c_void_p`) so 64-bit Python 3.14 never truncates DPAPI pointers (with PBKDF2+Fernet fallback on non-Windows), and guard web fetches (`http/https` only, `5`-redirect cap, `5 MB` max body).
+- **Consequences:** Eliminates 64-bit DPAPI segfaults, keeps idle RAM compact, and prevents SSRF/oversized downloads or unsafe auto-typing.
+
+## ADR-010: Phase 5–7 BM25+SVD RAG, DAG Automation, Acoustic Speaker ID & Capability-Sandboxed Skills SDK
+- **Context:** Extending JARVIS Zero with a Second Brain, desktop workflow automation, voiceprint verification, DevTools, and drop-in user skills must preserve the **zero-LLM / zero-API-key** invariant, `<150 ms` double-clap latency, and security boundaries.
+- **Decision:**
+  1. **Phase 5 (`knowledge`):** Combine SQLite `knowledge_fts` BM25 with pure-NumPy truncated SVD/LSA embeddings (`knowledge_vectors` with `ON DELETE CASCADE`) via Reciprocal Rank Fusion (`k=60`), plus deterministic sentence-scoring extractive QA with `[1][2]` citations, `[[wiki-links]]` + `#tags` graph, and SHA-256 / MinHash Jaccard (`>= 0.85`) duplicate detection.
+  2. **Phase 6 (`automation`):** Run declarative trigger rules with cooldowns, Pomodoro Focus Shield, app/URL workspace snapshots, and a cycle-checked DAG workflow engine (`command`, `condition`, `delay`, `notify`, `set_var`) with `{{prev.*}}`/`{{vars.*}}` interpolation and `workflow_runs` pruning (`<= 200`).
+  3. **Phase 7 (`audio_wake` + `devtools` + `plugin_sdk.py`):** Add 13-dim MFCC + delta-MFCC cosine speaker verification and strictly **additive** `triple_clap`/`snap_pair` events (`gesture.detected`) so `double_clap` still emits `clap.detected` in `<150 ms` with zero delay; enforce `shell=False`, timeouts, `64 KB` caps, and confirmation on `dev.run_script`; validate `skills/*/manifest.json` against `ALLOWED_PERMISSIONS` (`fs.vault_read`, `fs.vault_write`, `net.http`, `os.clipboard_read`, `os.notify`) and prohibit `eval()` in bundled skills.
+- **Consequences:** Full cognitive, automation, and plugin extensibility with deterministic math and explicit security boundaries.
+
+## ADR-011: Unified `CommandDispatcher` & Honest Rust/Cargo Toolchain Deferral
+- **Context:** Browser preview (`dev_bridge.py`) and Tauri desktop (`src-tauri/src/commands.rs`) must execute identical macro expansion, 3-layer parsing, tiered safety confirmations, chained steps, and Undo semantics — while the current Windows verification host lacks `cargo`/`rustc`.
+- **Decision:** Centralize all routing in `workers/common/dispatcher.py`, wrapped by `workers/common/dispatcher_worker.py` for Tauri Rust (`execute_command`, `undo_last_action`, `resolve_disambiguation`, `fill_command_slot`, `open_sticky_card` with `"windows": ["main", "sticky-*"]`) and invoked directly in-process by `scripts/dev_bridge.py`. When `cargo` is missing on PATH, `scripts/verify-windows.ps1` runs all 5 Python/Frontend checks strictly and emits a warning referencing `docs/build-memory/DEFERRALS.md` instead of fabricating Rust pass results.
+- **Consequences:** Zero divergence between browser E2E and desktop command execution, and 100% honest reporting of Rust compile/hardware verification gaps.
