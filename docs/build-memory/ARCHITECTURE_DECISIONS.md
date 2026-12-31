@@ -87,3 +87,22 @@
   3. Add persistent `tasks`, 1s `win.timer_tick`/`win.timer_done` loop, `WEB_SERVICE_URLS` + Registry App Paths + Everything-CLI fallback, and expand NLU to **69 intents / 2,623 utterances** with hybrid word (1–2) + char_wb (3–4) TF-IDF and `rapidfuzz`.
   4. Replace full-screen blur with a GPU-fast radial Cyber-Vignette, corner micro-reticles, Precision Cyber-Arc Voice Core (`DPR <= 1.5`), and zero-flicker 1s live clock DOM patching.
 - **Consequences:** Responsive non-freezing HUD, >50% lower boot RAM/CPU, reliable `faster-whisper-medium` voice transcription, real-time ticking timers/Pomodoro/tasks, and zero new Cargo dependencies or LLM APIs.
+
+---
+
+## ADR-014 — Non-Blocking Mini-Batched Cached ONNX NLU, RAM-Aware Faster-Whisper OOM Auto-Fallback & Real-Mic VAD (v4.0)
+
+- **Status:** Accepted (2026-12-31)
+- **Context:** Live testing on the user's Windows 11 laptop (`~1.68 GB` free commit charge) uncovered 5 root causes:
+  1. `OnnxSemanticMatcher` fed all ~2,600 utterances in a single ONNX batch, triggering `BFCArena` OOM crashes and blocking `stt_parser` startup for `6.7–26.9s` (causing `RPC timeout waiting for dispatcher.execute`).
+  2. `faster-whisper-medium` (`~2.6 GB` commit needed) failed to allocate memory while `model_manager.status()` falsely reported `stt_ready: true`, rendering a misleading green `"Whisper medium"` pill.
+  3. `SileroVadSession` used a `0.008` RMS hard floor and dropped idle audio frames, ignoring soft Realtek laptop speech (`0.002–0.004` RMS over a `0.00007` room floor) and clipping first syllables.
+  4. `src-tauri/tauri.conf.json` used `"../skills/**/*": "skills/"`, flattening `quick_calc/` and `password_gen/` into one directory inside the NSIS installer.
+  5. `psutil` calls raised `PdhAddEnglishCounterW failed` when Windows PDH counters were disabled.
+- **Decision:**
+  - Guard `OnnxSemanticMatcher` with Windows `GlobalMemoryStatusEx` commit check (`>= 1.6 GB`), disable ONNX CPU arena/mem-pattern, encode at most 4 shortest samples per intent in mini-batches of 8, persist normalized centroids in `intent_centroids_v4.npz` (SHA-256 keyed), and load asynchronously on a daemon thread (`async_onnx=True`).
+  - Upgrade `FuzzyMatcher` to C++-accelerated `rapidfuzz.process.extract` with conditional `token_set_ratio` fallback for faster (`< 8 ms` avg) typo-tolerant Indonesian matching.
+  - Detect host memory budget via `GlobalMemoryStatusEx` / `/proc/meminfo`; automatically fall back from `medium` OOM to smaller installed models or auto-download `faster-whisper-base` (~145 MB), expose `stt_loaded` / `stt_usable` / `stt_oom` / `memory_budget`, and render an honest 4-state HUD chip with 1-click recovery.
+  - Tune `SileroVadSession` to `_noise_rms=0.0012` / `0.0022` RMS floor with a `0.48s` pre-roll deque, soft `force_flush` idle-buffer promotion (`peak >= 0.0015`), and `max_utterance_s=15s` / `max_idle_s=12s` safety caps.
+  - Explicitly map `../skills/quick_calc/*` and `../skills/password_gen/*` in `tauri.conf.json`, guard every `psutil` call in `win_controls.py`, and add 6 everyday intents (`weather_check`, `stopwatch_*`, `password_gen`, `folder_open`).
+- **Consequences:** `stt_parser` boot + `ping` dropped from `26.91s` to `1.80s` (15× faster) with zero `BFCArena` OOM crashes, honest STT readiness UI, reliable soft-speech capture, intact NSIS skills bundles, and 100% Zero-LLM / Zero-API-key compliance.

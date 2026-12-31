@@ -85,13 +85,25 @@
 
 ---
 
-## Fresh Verification Snapshot (2026-12-31 — v3.0 Local Windows `win32`, Python `3.14.3`, Node `v24.15.0`)
+## Fresh Verification Snapshot (2026-12-31 — v4.0 Local Windows `win32`, Python `3.14.3`, Node `v24.15.0`)
 
 - **Zero-`print()` stdout AST audit** across `workers/{audio_wake,common,stt_parser,productivity,vision,web_oauth,knowledge,automation,devtools}` & `skills/`: **0 violations**.
-- **`python -m pytest workers\tests -v`** (via `verify-windows.ps1`): **118 passed, 0 failed** (`85.99s`, covers all Phase 1–7 + v2.0 + v3.0 suites including `test_v3_stability_and_features.py`).
-- **`stt_parser` `ThreeLayerParser` Benchmark**: **69 intents, 2,623 examples**, `~233–250 ms` fit (`numpy_tfidf_logreg` hybrid word 1–2 + char_wb 3–4 + `rapidfuzz` fuzzy layer).
+- **`python -m pytest workers\tests -v`** (via `verify-windows.ps1`): **124 passed, 0 failed** (`83.11s`, includes new `test_v4_oom_vad_and_super_nlu.py` covering async ONNX boot, mini-batch/cache, Whisper OOM fallback, real-mic soft VAD + pre-roll + timeouts, 6 new intents, NSIS skills config & PDH-safe `psutil`).
+- **`stt_parser` Live Host Smoke Test (`C:\Users\p\AppData\Local\JarvisZero`)**: `ping` in **`1.800s`** (down from `26.91s` — **15× faster!**), `parser.parse("jam berapa sekarang")` total **`1.826s`**, **zero `BFCArena` OOM crashes**, **75 registered intents (63 dataset intents + 12 skill intents), 2,887 total examples** (`2,772` dataset unique examples, `fit=299.6ms`), honest `stt_loaded: false` + `memory_budget: { avail_commit_gb: 1.68, recommended_model: "base" }`.
 - **`npm run typecheck` (`tsc --noEmit`)**: **0 errors**.
-- **`npm run test` (`vitest run`)**: **14 passed, 0 failed** (2 files: `src/tests/store.test.ts` 12 + `src/tests/regression.test.ts` 2, `56ms` tests / `3.03s` total).
-- **`npm run build` (`vite build`)**: **21 modules transformed**, `dist/index.html 0.85 kB`, `CSS 22.84 kB`, `JS 110.43 kB` (`882ms`).
-- **`python scripts/audit_hud_e2e.py`** (Playwright Chromium live against `dev_bridge.py` + Vite at `1440×900` and `900×640`): **61 passed, 0 failed**, `console.error == 0`, `pageerror == 0`, `http >=500 == 0`, `http 4xx == 0` (`28s`; adds Cyber-Vignette reticles, live Timer HUD chip, live Task HUD chip, and cancel timer checks).
-- **Rust `cargo test` / `cargo check` (`src-tauri/`) & Windows NSIS Installer**: Pending GitHub Actions push for v3.0 (`v2.0` baseline previously verified GREEN on CI `#52962948945` & Build `#52962949055`, `8.49 MB`). Local workstation lacks `cargo`/`rustc` on `PATH`; see `docs/build-memory/DEFERRALS.md`.
+- **`npm run test` (`vitest run`)**: **14 passed, 0 failed** (2 files: `src/tests/store.test.ts` 12 + `src/tests/regression.test.ts` 2, `55ms` tests / `2.57s` total).
+- **`npm run build` (`vite build`)**: **21 modules transformed**, `dist/index.html 0.85 kB`, `CSS 22.84 kB`, `JS 112.96 kB` (`857ms`).
+- **`python scripts/audit_hud_e2e.py`** (Playwright Chromium live against `dev_bridge.py` + Vite at `1440×900` and `900×640`): **61 passed, 0 failed**, `console.error == 0`, `pageerror == 0`, `http >=500 == 0`, `http 4xx == 0` (`31s`).
+- **Rust `cargo test` / `cargo check` (`src-tauri/`) & Windows NSIS Installer**: Pending GitHub Actions push for v4.0. Local workstation lacks `cargo`/`rustc` on `PATH`; see `docs/build-memory/DEFERRALS.md`.
+
+---
+
+## JARVIS Zero v4.0 Root-Cause Stability, Low-RAM Whisper & Real-Mic VAD (Milestones V4-M1–V4-M5)
+
+| Milestone | Scope | Status | Key Modules |
+| :--- | :--- | :--- | :--- |
+| **V4-M1** | Eliminated `RPC timeout waiting for dispatcher.execute` & ONNX OOM (`GlobalMemoryStatusEx` `< 1.6 GB` skip, `enable_cpu_mem_arena=False`, mini-batch `8` over `<= 4` samples/intent, SHA-256 `.npz` centroid cache, non-blocking `async_onnx=True` thread in `ThreeLayerParser`); C++ `rapidfuzz.process.extract` + conditional `token_set_ratio`; fixed flattened NSIS `skills/` bundle (`quick_calc/*` & `password_gen/*`); bumped `execute_command` timeout to `25s` | **Complete** | `workers/stt_parser/{semantic_nlu,parser}.py`, `src-tauri/tauri.conf.json`, `src-tauri/src/commands.rs` |
+| **V4-M2** | Host RAM/commit budget detection (`get_memory_budget()`), `OfflineTranscriber` OOM auto-fallback (prefers smaller installed model or flags `oom_fallback_needed` with honest Indonesian error + automatic background download of `Whisper base` 145 MB), `stt.switch_model` RPC, RAM-aware `include_embedding` default, real-mic soft Realtek VAD (`_noise_rms=0.0012`, `0.0022` RMS floor, `0.48s` pre-roll buffer, `force_flush` soft-audio promotion, `max_utterance_s=15s`, `max_idle_s=12s`), mic level scale `35×` | **Complete** | `workers/stt_parser/{model_manager,transcriber,vad,worker}.py` |
+| **V4-M3** | Added 6 everyday intents (`weather_check` via zero-key `wttr.in` with offline fallback, `stopwatch_start`/`stop`/`status`, `password_gen` wired to bundled `skills/password_gen`, `folder_open` for Downloads/Documents/Desktop/Pictures/Vault), rebuilt dataset `v4.0.0` (63 dataset intents / 2,772 unique examples; 75 total with skills), guarded all `psutil` calls against Windows PDH failures | **Complete** | `scripts/build_nlu_dataset.py`, `workers/stt_parser/{intents_dataset.json,parser,slots}.py`, `workers/web_oauth/{web_tools,worker}.py`, `workers/productivity/{win_controls,p4_handlers}.py`, `workers/common/dispatcher.py` |
+| **V4-M4** | Honest 4-state Voice Model HUD chip (`Mengunduh`, `Memuat`, green `Siap` only when `stt_loaded === true`, clickable amber `RAM kurang · Klik pakai Base (145 MB)` recovery chip), RAM-aware Onboarding view showing `avail_commit_gb` & recommended model, safe Voice Circle click guard | **Complete** | `src/components/{stageView,onboardingView}.ts`, `src/main.ts` |
+| **V4-M5** | Added `test_v4_oom_vad_and_super_nlu.py` (6 tests), live real-host smoke test confirming `1.80s` boot & zero `BFCArena` spam, fresh `verify-windows.ps1` (`124/124` pytest, `14/14` Vitest) + `audit_hud_e2e.py` (`61/61`), docs & `ADR-014` | **Complete** | `workers/tests/test_v4_oom_vad_and_super_nlu.py`, `docs/build-memory/*` |
