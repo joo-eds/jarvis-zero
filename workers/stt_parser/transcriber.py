@@ -1,9 +1,10 @@
-"""Offline Faster-Whisper INT8 transcriber + deterministic fixture/acoustic fallback & short-lived shared mic."""
+"""Offline Faster-Whisper INT8 transcriber + deterministic fixture fallback & deadlock-free shared mic."""
 
 from __future__ import annotations
 
 import json
 import os
+import queue
 import struct
 import threading
 import time
@@ -18,6 +19,12 @@ from workers.common.rpc import log_stderr
 
 INTERIM_INTERVAL_S = 0.8
 NO_SPEECH_DROP_THRESHOLD = 0.75
+DEFAULT_INITIAL_PROMPT = (
+    "Perintah asisten desktop Bahasa Indonesia dan English: "
+    "buka Chrome, Spotify, Google, YouTube, VS Code, Notepad, Excel, Word, "
+    "timer, alarm, pomodoro, fokus, tugas, task, todo, catatan, pengingat, "
+    "screenshot, baca layar, baterai, CPU, RAM, volume, kecerahan, cari file, hitung."
+)
 
 
 @dataclass(frozen=True)
@@ -50,7 +57,6 @@ def _read_wav_pcm(path: Path) -> tuple[np.ndarray, int, str | None]:
     """Read PCM float32 mono audio + optional embedded INFO comment/title from WAV."""
     raw_bytes = path.read_bytes()
     embedded_text: str | None = None
-    # Check for standard RIFF LIST/INFO INAM or ICMT metadata chunks
     if b"LIST" in raw_bytes and b"INFO" in raw_bytes:
         idx = raw_bytes.find(b"INFO")
         pos = idx + 4
@@ -98,7 +104,7 @@ def _resample_linear(pcm: np.ndarray, src_rate: int, dst_rate: int = 16000) -> n
 
 
 class OfflineTranscriber:
-    """Warm-loaded Faster-Whisper INT8 engine with deterministic offline fallback adapter."""
+    """Warm-loaded Faster-Whisper INT8 engine with background loading & honest readiness state."""
 
     def __init__(
         self,
@@ -106,22 +112,44 @@ class OfflineTranscriber:
         model_size: str = "small",
         interim_interval_s: float = INTERIM_INTERVAL_S,
         no_speech_threshold: float = NO_SPEECH_DROP_THRESHOLD,
+        defer_load: bool = False,
     ) -> None:
         self.models_dir = models_dir
         self.model_size = model_size if model_size in ("tiny", "base", "small", "medium") else "small"
+        self.loaded_model_size: str | None = None
         self.interim_interval_s = float(interim_interval_s)
         self.no_speech_threshold = float(no_speech_threshold)
         self._whisper_model: Any = None
         self.backend_name: str = "model_not_ready"
         self._mock_fn: Callable[[np.ndarray, int, str | None, bool], TranscriptResult | dict[str, Any]] | None = None
         self._last_interim_ts: float = 0.0
-        self._try_load_whisper()
+        self._load_lock = threading.Lock()
+        self._loaded_evt = threading.Event()
+        self._loading = False
+        self._load_error: str | None = None
 
-    def _find_cached_model_dir(self, model_size: str) -> Path | None:
+        if not defer_load:
+            self._try_load_whisper()
+        elif self._find_cached_model_dir(self.model_size) is not None and os.environ.get("JARVIS_STT_HEADLESS") != "1":
+            self.backend_name = "loading"
+
+    @property
+    def is_loading(self) -> bool:
+        return self._loading
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._whisper_model is not None
+
+    @property
+    def load_error(self) -> str | None:
+        return self._load_error
+
+    def _find_cached_model_dir(self, model_size: str) -> tuple[str, Path] | None:
         if self.models_dir is None or not self.models_dir.exists():
             return None
         # Check requested size first, then gracefully pick any other installed faster-whisper model
-        ordered = [model_size] + [s for s in ("small", "base", "tiny", "medium") if s != model_size]
+        ordered = [model_size] + [s for s in ("medium", "small", "base", "tiny") if s != model_size]
         for size in ordered:
             candidates = [
                 self.models_dir / f"faster-whisper-{size}",
@@ -130,44 +158,129 @@ class OfflineTranscriber:
             ]
             for cand in candidates:
                 if cand.exists() and (cand / "model.bin").exists():
-                    return cand
+                    return size, cand
         return None
 
     def _try_load_whisper(self) -> bool:
         if os.environ.get("JARVIS_STT_HEADLESS") == "1":
             self._whisper_model = None
+            self.loaded_model_size = None
             self.backend_name = "model_not_ready"
+            self._loaded_evt.set()
             return False
-        model_dir = self._find_cached_model_dir(self.model_size)
-        if model_dir is None:
-            self._whisper_model = None
-            self.backend_name = "model_not_ready"
-            return False
-        try:
-            from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
-            self._whisper_model = WhisperModel(
-                str(model_dir),
-                device="auto",
-                compute_type="int8",
-                local_files_only=True,
-            )
-            self.backend_name = "faster_whisper_int8"
-            log_stderr(f"Loaded Faster-Whisper INT8 model from {model_dir}", worker="stt_parser")
-            return True
-        except Exception as exc:  # noqa: BLE001
-            log_stderr(f"Faster-Whisper unavailable ({exc}); model_not_ready", worker="stt_parser")
+        found = self._find_cached_model_dir(self.model_size)
+        if found is None:
             self._whisper_model = None
+            self.loaded_model_size = None
             self.backend_name = "model_not_ready"
+            self._load_error = None
+            self._loaded_evt.set()
             return False
+
+        resolved_size, model_dir = found
+        with self._load_lock:
+            self._loading = True
+            self._load_error = None
+            self._loaded_evt.clear()
+            try:
+                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+
+                preferred_device = os.environ.get("JARVIS_WHISPER_DEVICE", "cpu").strip().lower() or "cpu"
+                cpu_threads = max(1, min(6, (os.cpu_count() or 4)))
+                model = None
+                used_backend = "faster_whisper_int8_cpu"
+
+                if preferred_device == "cuda":
+                    try:
+                        model = WhisperModel(
+                            str(model_dir),
+                            device="cuda",
+                            compute_type="int8_float16",
+                            local_files_only=True,
+                        )
+                        used_backend = "faster_whisper_cuda"
+                    except Exception as cuda_exc:  # noqa: BLE001
+                        log_stderr(f"CUDA unavailable ({cuda_exc}); falling back to CPU INT8", worker="stt_parser")
+
+                if model is None:
+                    model = WhisperModel(
+                        str(model_dir),
+                        device="cpu",
+                        compute_type="int8",
+                        cpu_threads=cpu_threads,
+                        local_files_only=True,
+                    )
+                    used_backend = "faster_whisper_int8"
+
+                self._whisper_model = model
+                self.loaded_model_size = resolved_size
+                self.model_size = resolved_size
+                self.backend_name = used_backend
+                self._load_error = None
+                log_stderr(
+                    f"Loaded Faster-Whisper ({resolved_size}, {used_backend}) from {model_dir}",
+                    worker="stt_parser",
+                )
+                return True
+            except Exception as exc:  # noqa: BLE001
+                log_stderr(f"Faster-Whisper failed loading {model_dir}: {exc}", worker="stt_parser")
+                self._whisper_model = None
+                self.loaded_model_size = None
+                self.backend_name = "model_load_error"
+                self._load_error = str(exc)
+                return False
+            finally:
+                self._loading = False
+                self._loaded_evt.set()
+
+    def warm_load_async(
+        self,
+        model_size: str | None = None,
+        on_done: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        if model_size and model_size in ("tiny", "base", "small", "medium"):
+            self.model_size = model_size
+        if os.environ.get("JARVIS_STT_HEADLESS") == "1":
+            self._loaded_evt.set()
+            return
+        if self._loading:
+            return
+
+        def _bg() -> None:
+            ok = self._try_load_whisper()
+            if on_done is not None:
+                try:
+                    on_done(
+                        {
+                            "loaded": ok,
+                            "model": self.loaded_model_size or self.model_size,
+                            "backend": self.backend_name,
+                            "error": self._load_error,
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log_stderr(f"warm_load_async callback error: {exc}", worker="stt_parser")
+
+        t = threading.Thread(target=_bg, name="jarvis-whisper-warm", daemon=True)
+        t.start()
+
+    def wait_until_loaded(self, timeout_s: float = 15.0) -> bool:
+        if self._whisper_model is not None:
+            return True
+        if not self._loading:
+            return False
+        self._loaded_evt.wait(timeout=timeout_s)
+        return self._whisper_model is not None
 
     def load_model(self, model_size: str = "small") -> dict[str, Any]:
         self.model_size = model_size if model_size in ("tiny", "base", "small", "medium") else "small"
         loaded = self._try_load_whisper()
         return {
-            "model": self.model_size,
+            "model": self.loaded_model_size or self.model_size,
             "loaded": loaded,
             "backend": self.backend_name,
+            "error": self._load_error,
         }
 
     def set_mock_adapter(
@@ -245,26 +358,50 @@ class OfflineTranscriber:
                 is_interim,
             )
 
-        if self._whisper_model is not None:
-            segments, info = self._whisper_model.transcribe(
-                arr,
-                language=language_hint,
-                beam_size=1 if is_interim else 3,
-                vad_filter=False,
-                condition_on_previous_text=False,
-            )
-            seg_list = list(segments)
-            text = " ".join(s.text.strip() for s in seg_list if getattr(s, "text", "").strip())
-            if seg_list:
-                avg_nsp = float(np.mean([float(getattr(s, "no_speech_prob", 0.0)) for s in seg_list]))
-            else:
-                avg_nsp = 0.95
-            lang = getattr(info, "language", None) or language_hint or "id"
-            return self._apply_no_speech_filter(
-                text, lang, duration_s, avg_nsp, self.backend_name, is_interim
-            )
+        # Wait briefly if background warm-load is currently finishing.
+        if self._whisper_model is None and self._loading:
+            self.wait_until_loaded(timeout_s=15.0)
 
-        # Explicit fixture text (unit tests / WAV sidecar metadata only)
+        if self._whisper_model is not None:
+            try:
+                # Peak normalize quiet mic audio lightly so Whisper hears soft speech accurately
+                peak = float(np.max(np.abs(arr))) if arr.size else 0.0
+                if 0.005 < peak < 0.35:
+                    gain = min(4.0, 0.5 / peak)
+                    arr = np.clip(arr * gain, -1.0, 1.0).astype(np.float32)
+
+                segments, info = self._whisper_model.transcribe(
+                    arr,
+                    language=language_hint or "id",
+                    beam_size=1 if is_interim else 2,
+                    best_of=1 if is_interim else 2,
+                    vad_filter=not is_interim,
+                    condition_on_previous_text=False,
+                    initial_prompt=DEFAULT_INITIAL_PROMPT,
+                )
+                seg_list = list(segments)
+                text = " ".join(s.text.strip() for s in seg_list if getattr(s, "text", "").strip())
+                if seg_list:
+                    avg_nsp = float(np.mean([float(getattr(s, "no_speech_prob", 0.0)) for s in seg_list]))
+                else:
+                    avg_nsp = 0.95
+                lang = getattr(info, "language", None) or language_hint or "id"
+                return self._apply_no_speech_filter(
+                    text, lang, duration_s, avg_nsp, self.backend_name, is_interim
+                )
+            except Exception as exc:  # noqa: BLE001
+                log_stderr(f"Whisper transcribe error: {exc}", worker="stt_parser")
+                return TranscriptResult(
+                    text="",
+                    language=language_hint or "id",
+                    duration_s=duration_s,
+                    no_speech_prob=1.0,
+                    dropped=True,
+                    backend=self.backend_name,
+                    is_interim=is_interim,
+                    error=f"Gagal mentranskripsi audio: {exc}",
+                )
+
         if fixture_text:
             return self._apply_no_speech_filter(
                 fixture_text.strip(),
@@ -275,20 +412,23 @@ class OfflineTranscriber:
                 is_interim,
             )
 
-        # Honest silence / no-model handling: NEVER return fake "cek status"!
         rms = float(np.sqrt(np.mean(arr * arr)))
         if rms < 0.004:
             return self._apply_no_speech_filter("", language_hint or "id", duration_s, 0.95, self.backend_name, is_interim)
 
+        if self._load_error:
+            err_msg = f"Model STT gagal dimuat: {self._load_error}"
+        else:
+            err_msg = "Model STT lokal belum terunduh. Unduh Faster-Whisper di Onboarding atau Pengaturan."
         return TranscriptResult(
             text="",
             language=language_hint or "id",
             duration_s=duration_s,
             no_speech_prob=1.0,
             dropped=True,
-            backend="model_not_ready",
+            backend=self.backend_name,
             is_interim=is_interim,
-            error="Model STT lokal belum terunduh. Unduh Faster-Whisper di Onboarding atau Pengaturan.",
+            error=err_msg,
         )
 
     def transcribe_wav(self, path: str | Path, language_hint: str | None = None) -> TranscriptResult:
@@ -313,7 +453,7 @@ class OfflineTranscriber:
 
 
 class SharedMicCapture:
-    """Short-lived shared-mode mic capture only active during listening, with clean fallback to stt.feed_audio."""
+    """Deadlock-free shared-mode mic capture: PortAudio callback ONLY enqueues frames!"""
 
     def __init__(
         self,
@@ -324,13 +464,18 @@ class SharedMicCapture:
     ) -> None:
         self._on_frame = on_frame
         self._sample_rate = sample_rate
+        self._native_rate = sample_rate
         self._frame_samples = frame_samples
         self._device_index = device_index
         self._stream: Any = None
         self._lock = threading.Lock()
+        self._queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=256)
+        self._stop_evt = threading.Event()
+        self._consumer_thread: threading.Thread | None = None
         self.active = False
         self.fallback_mode = False
         self.device_name: str = ""
+        self.last_error: str | None = None
 
     def list_input_devices(self) -> list[dict[str, Any]]:
         try:
@@ -345,6 +490,7 @@ class SharedMicCapture:
                             "index": int(idx),
                             "name": str(info.get("name", f"Microphone {idx}")),
                             "channels": int(info.get("max_input_channels", 1)),
+                            "default_samplerate": int(float(info.get("default_samplerate", 16000))),
                             "is_default": idx == default_idx,
                             "selected": (idx == self._device_index) if self._device_index is not None else (idx == default_idx),
                         }
@@ -360,12 +506,26 @@ class SharedMicCapture:
         if was_active:
             self.stop()
             self.start()
-        return {"device_index": self._device_index, "active": self.active}
+        return {"device_index": self._device_index, "active": self.active, "error": self.last_error}
+
+    def _drain_queue_loop(self) -> None:
+        while not self._stop_evt.is_set():
+            try:
+                frame = self._queue.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            try:
+                if self._native_rate != self._sample_rate and frame.size > 0:
+                    frame = _resample_linear(frame, self._native_rate, self._sample_rate)
+                self._on_frame(frame)
+            except Exception as exc:  # noqa: BLE001
+                log_stderr(f"Mic consumer frame error: {exc}", worker="stt_parser")
 
     def start(self) -> bool:
         with self._lock:
             if self.active:
                 return True
+            self.last_error = None
             if os.environ.get("JARVIS_AUDIO_HEADLESS") == "1" or os.environ.get("JARVIS_STT_HEADLESS") == "1":
                 self.fallback_mode = True
                 return False
@@ -377,25 +537,73 @@ class SharedMicCapture:
                     raise RuntimeError("No default input microphone")
                 dev_info = sd.query_devices(target_idx)
                 self.device_name = str(dev_info.get("name", f"Device {target_idx}"))
+                default_sr = int(float(dev_info.get("default_samplerate", 16000))) or 16000
+
+                # Clear stale frames before starting consumer
+                while True:
+                    try:
+                        self._queue.get_nowait()
+                    except queue.Empty:
+                        break
+
+                self._stop_evt.clear()
+                q_ref = self._queue
 
                 def callback(indata, frames, time_info, status):  # noqa: ARG001
+                    # PortAudio realtime thread: ONLY copy & non-blocking enqueue! NEVER lock/infer/stop!
                     mono = np.asarray(indata[:, 0], dtype=np.float32).copy()
-                    self._on_frame(mono)
+                    try:
+                        q_ref.put_nowait(mono)
+                    except queue.Full:
+                        try:
+                            q_ref.get_nowait()
+                            q_ref.put_nowait(mono)
+                        except Exception:  # noqa: BLE001
+                            pass
 
-                self._stream = sd.InputStream(
-                    device=target_idx,
-                    samplerate=self._sample_rate,
-                    channels=1,
-                    dtype="float32",
-                    blocksize=self._frame_samples,
-                    callback=callback,
+                stream = None
+                opened_rate = self._sample_rate
+                try:
+                    stream = sd.InputStream(
+                        device=target_idx,
+                        samplerate=self._sample_rate,
+                        channels=1,
+                        dtype="float32",
+                        blocksize=self._frame_samples,
+                        callback=callback,
+                    )
+                except Exception:  # noqa: BLE001
+                    opened_rate = default_sr
+                    native_block = max(256, int(round(self._frame_samples * (opened_rate / float(self._sample_rate)))))
+                    stream = sd.InputStream(
+                        device=target_idx,
+                        samplerate=opened_rate,
+                        channels=1,
+                        dtype="float32",
+                        blocksize=native_block,
+                        callback=callback,
+                    )
+
+                self._native_rate = opened_rate
+                self._stream = stream
+                self._consumer_thread = threading.Thread(
+                    target=self._drain_queue_loop,
+                    name="jarvis-mic-consumer",
+                    daemon=True,
                 )
+                self._consumer_thread.start()
                 self._stream.start()
                 self.active = True
                 self.fallback_mode = False
+                log_stderr(
+                    f"Mic stream started on '{self.device_name}' (idx={target_idx}, native_sr={opened_rate})",
+                    worker="stt_parser",
+                )
                 return True
             except Exception as exc:  # noqa: BLE001
+                self.last_error = str(exc)
                 log_stderr(f"Shared mic capture unavailable ({exc}); falling back to stt.feed_audio", worker="stt_parser")
+                self._stop_evt.set()
                 self._stream = None
                 self.active = False
                 self.fallback_mode = True
@@ -404,11 +612,18 @@ class SharedMicCapture:
     def stop(self) -> None:
         with self._lock:
             stream = self._stream
+            consumer = self._consumer_thread
             self._stream = None
+            self._consumer_thread = None
             self.active = False
-            if stream is not None:
-                try:
-                    stream.stop()
-                    stream.close()
-                except Exception as exc:  # noqa: BLE001
-                    log_stderr(f"Error closing shared mic stream: {exc}", worker="stt_parser")
+            self._stop_evt.set()
+
+        # Stop PortAudio stream OUTSIDE lock and NEVER from inside callback thread.
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception as exc:  # noqa: BLE001
+                log_stderr(f"Error closing shared mic stream: {exc}", worker="stt_parser")
+        if consumer is not None and consumer is not threading.current_thread():
+            consumer.join(timeout=0.5)

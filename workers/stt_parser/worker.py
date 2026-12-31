@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import base64
+import json
+import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -19,15 +22,41 @@ from workers.stt_parser.tts import OfflineTtsEngine
 from workers.stt_parser.vad import FRAME_SAMPLES, SAMPLE_RATE, SileroVadSession, VadEvent
 
 
+def _read_settings_prefs(settings_db: Path) -> dict[str, Any]:
+    try:
+        if not settings_db.exists():
+            return {}
+        conn = sqlite3.connect(str(settings_db), timeout=2.0)
+        try:
+            row = conn.execute("SELECT value_json FROM settings WHERE key = 'global'").fetchone()
+            if row and row[0]:
+                return dict(json.loads(row[0]))
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        log_stderr(f"Could not read settings prefs: {exc}", worker="stt_parser")
+    return {}
+
+
 class SttParserWorker:
     def __init__(self) -> None:
         self.paths = resolve_paths()
         self.rpc = JsonRpcServer(worker_name="stt_parser")
         self._lock = threading.Lock()
+        self._last_level_emit_ts: float = 0.0
+
+        prefs = _read_settings_prefs(self.paths.settings_db)
+        configured_model = str(prefs.get("stt_model") or "small")
+        raw_mic = prefs.get("mic_device_index")
+        configured_mic_idx = int(raw_mic) if isinstance(raw_mic, (int, float)) else None
 
         silero_path = self.paths.models_dir / "silero_vad.onnx"
         self.vad = SileroVadSession(model_path=silero_path)
-        self.transcriber = OfflineTranscriber(models_dir=self.paths.models_dir, model_size="small")
+        self.transcriber = OfflineTranscriber(
+            models_dir=self.paths.models_dir,
+            model_size=configured_model,
+            defer_load=True,
+        )
         self.model_manager = ModelManager(
             models_dir=self.paths.models_dir,
             notify_fn=lambda evt, payload: self.rpc.notify(evt, payload),
@@ -41,16 +70,24 @@ class SttParserWorker:
         self.context = ContextStack(max_items=10)
         self.splitter = ChainedSplitter()
         self.tts = OfflineTtsEngine(models_dir=self.paths.models_dir)
-        self.tts.set_muted(True)  # v2 silent-first typewriter mode
-        self.mic = SharedMicCapture(on_frame=self._on_mic_frame)
+        self.tts.set_muted(bool(prefs.get("tts_muted", True)))  # v3 silent-first typewriter mode
+        self.mic = SharedMicCapture(on_frame=self._on_mic_frame, device_index=configured_mic_idx)
 
         self._elapsed_listen_s: float = 0.0
         self._pending_slots_by_intent: dict[str, dict[str, Any]] = {}
         self._register_handlers()
 
+        # Non-blocking background load so boot & ping respond in <100ms even for medium (1.5GB)!
+        self.transcriber.warm_load_async(
+            model_size=configured_model,
+            on_done=lambda info: self.rpc.notify("models.ready", info),
+        )
+
     def _on_stt_model_downloaded(self, model_size: str) -> None:
-        with self._lock:
-            self.transcriber.load_model(model_size)
+        self.transcriber.warm_load_async(
+            model_size=model_size,
+            on_done=lambda info: self.rpc.notify("models.ready", info),
+        )
 
     def _register_handlers(self) -> None:
         self.rpc.register("ping", self._handle_ping)
@@ -82,8 +119,26 @@ class SttParserWorker:
             self.rpc.notify(evt.event, evt.params)
 
     def _on_mic_frame(self, frame: np.ndarray) -> None:
+        # Called on dedicated consumer thread (NOT PortAudio realtime callback!).
+        finalize_buf: np.ndarray | None = None
+        should_stop_mic = False
         with self._lock:
-            self._process_audio_step(pcm=frame, rms=None, duration_s=None, is_speech=None, timestamp_s=None)
+            out = self._process_audio_step(
+                pcm=frame,
+                rms=None,
+                duration_s=None,
+                is_speech=None,
+                timestamp_s=None,
+                defer_finalize=True,
+            )
+            finalize_buf = out.pop("_finalize_buf", None)
+            should_stop_mic = bool(out.pop("_stop_mic", False))
+
+        if should_stop_mic:
+            # Stop PortAudio outside self._lock and outside callback thread!
+            threading.Thread(target=self.mic.stop, name="jarvis-mic-stop", daemon=True).start()
+        if finalize_buf is not None:
+            self._run_finalize_and_emit(finalize_buf)
 
     def _process_audio_step(
         self,
@@ -92,7 +147,16 @@ class SttParserWorker:
         duration_s: float | None,
         is_speech: bool | None,
         timestamp_s: float | None,
+        defer_finalize: bool = False,
     ) -> dict[str, Any]:
+        # Emit throttled real-time mic level (~12Hz) for smooth Voice Circle reactivity
+        if pcm is not None and pcm.size > 0:
+            now_mono = time.monotonic()
+            if now_mono - self._last_level_emit_ts >= 0.08:
+                self._last_level_emit_ts = now_mono
+                frame_rms = float(np.sqrt(np.mean(pcm * pcm)))
+                self.rpc.notify("stt.level", {"level": round(min(1.0, frame_rms * 14.0), 3)})
+
         events = self.vad.process_frame(pcm=pcm, rms=rms, duration_s=duration_s, is_speech=is_speech)
         self._emit_vad_events(events)
 
@@ -108,31 +172,48 @@ class SttParserWorker:
 
         interim_payload: dict[str, Any] | None = None
         final_payload: dict[str, Any] | None = None
+        finalize_buf: np.ndarray | None = None
+        stop_mic = False
 
         if self.vad.state in ("speech_active", "silence_countdown"):
-            buf = self.vad.get_audio_buffer()
-            if buf.size >= int(0.3 * SAMPLE_RATE) and self.transcriber.should_emit_interim(self._elapsed_listen_s):
-                res = self.transcriber.transcribe_pcm(buf, sample_rate=SAMPLE_RATE, is_interim=True)
-                if not res.dropped and res.text:
-                    interim_payload = {"text": res.text}
-                    self.rpc.notify("stt.interim", interim_payload)
+            # Skip heavy interim Whisper passes on small/medium CPU models to prevent stutter before finalization.
+            heavy_cpu_model = (
+                self.transcriber._mock_fn is None
+                and self.transcriber.loaded_model_size in ("small", "medium")
+            )
+            if not heavy_cpu_model:
+                buf = self.vad.get_audio_buffer()
+                if buf.size >= int(0.3 * SAMPLE_RATE) and self.transcriber.should_emit_interim(self._elapsed_listen_s):
+                    res = self.transcriber.transcribe_pcm(buf, sample_rate=SAMPLE_RATE, is_interim=True)
+                    if not res.dropped and res.text:
+                        interim_payload = {"text": res.text}
+                        self.rpc.notify("stt.interim", interim_payload)
 
         elif self.vad.state == "finalized":
-            self.mic.stop()
-            final_payload = self._finalize_buffered_audio()
+            stop_mic = True
+            if defer_finalize:
+                finalize_buf = self.vad.get_audio_buffer().copy()
+            else:
+                self.mic.stop()
+                final_payload = self._finalize_buffered_audio()
 
         elif self.vad.state in ("no_speech", "aborted"):
-            self.mic.stop()
+            stop_mic = True
+            if not defer_finalize:
+                self.mic.stop()
 
-        return {
+        res_dict: dict[str, Any] = {
             "vad": self.vad.snapshot(),
             "events": [{"event": e.event, "params": e.params} for e in events],
             "interim": interim_payload,
             "final": final_payload,
         }
+        if defer_finalize:
+            res_dict["_finalize_buf"] = finalize_buf
+            res_dict["_stop_mic"] = stop_mic
+        return res_dict
 
-    def _finalize_buffered_audio(self) -> dict[str, Any] | None:
-        buf = self.vad.get_audio_buffer()
+    def _run_finalize_and_emit(self, buf: np.ndarray) -> dict[str, Any] | None:
         if buf.size == 0:
             return None
         res = self.transcriber.transcribe_pcm(buf, sample_rate=SAMPLE_RATE, is_interim=False)
@@ -156,6 +237,9 @@ class SttParserWorker:
         }
         self.rpc.notify("stt.final", payload)
         return payload
+
+    def _finalize_buffered_audio(self) -> dict[str, Any] | None:
+        return self._run_finalize_and_emit(self.vad.get_audio_buffer())
 
     def _handle_ping(self, _params: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -216,13 +300,16 @@ class SttParserWorker:
         with self._lock:
             events = self.vad.force_flush()
             self._emit_vad_events(events)
-            self.mic.stop()
-            final_payload = self._finalize_buffered_audio() if self.vad.state == "finalized" else None
-            return {
-                "flushed": True,
-                "vad": self.vad.snapshot(),
-                "final": final_payload,
-            }
+            should_finalize = self.vad.state == "finalized"
+            buf = self.vad.get_audio_buffer().copy() if should_finalize else np.zeros(0, dtype=np.float32)
+            vad_snap = self.vad.snapshot()
+        self.mic.stop()
+        final_payload = self._run_finalize_and_emit(buf) if should_finalize else None
+        return {
+            "flushed": True,
+            "vad": vad_snap,
+            "final": final_payload,
+        }
 
     def _handle_cancel(self, _params: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -387,7 +474,13 @@ class SttParserWorker:
         return {"muted": self.tts.set_muted(muted)}
 
     def _handle_models_status(self, _params: dict[str, Any]) -> dict[str, Any]:
-        return self.model_manager.status(active_stt_model=self.transcriber.model_size)
+        st = self.model_manager.status(active_stt_model=self.transcriber.loaded_model_size or self.transcriber.model_size)
+        st["stt_loaded"] = self.transcriber.is_loaded
+        st["stt_loading"] = self.transcriber.is_loading
+        st["stt_backend"] = self.transcriber.backend_name
+        st["stt_error"] = self.transcriber.load_error
+        st["loaded_model_size"] = self.transcriber.loaded_model_size
+        return st
 
     def _handle_models_download(self, params: dict[str, Any]) -> dict[str, Any]:
         stt_model = str(params.get("stt_model", self.transcriber.model_size or "small"))
