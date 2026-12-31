@@ -6,6 +6,7 @@ import csv
 import datetime as dt
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
@@ -655,6 +656,71 @@ def search(
         else:
             raise ValueError(f"Unsupported search provider '{provider}'")
         return cards
+    finally:
+        if own_client:
+            http_client.close()
+
+
+def get_weather(
+    city: str = "",
+    *,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Fetch current weather from zero-key wttr.in JSON API with graceful offline fallback."""
+    clean_city = (city or "").strip()
+    if os.environ.get("JARVIS_WEB_HEADLESS") == "1" and client is None:
+        return {
+            "ok": False,
+            "offline": True,
+            "city": clean_city or "Lokasi Anda",
+            "message": "Cek cuaca memerlukan koneksi internet aktif.",
+        }
+
+    encoded = urllib.parse.quote(clean_city) if clean_city else ""
+    url = f"https://wttr.in/{encoded}?format=j1" if encoded else "https://wttr.in/?format=j1"
+    own_client = client is None
+    http_client = client if client is not None else httpx.Client(timeout=4.0, follow_redirects=True)
+    try:
+        resp = http_client.get(url, headers={"User-Agent": "JARVIS-Zero/4.0"})
+        if resp.status_code >= 400:
+            return {
+                "ok": False,
+                "offline": True,
+                "city": clean_city or "Lokasi Anda",
+                "message": f"Layanan cuaca sementara tidak tersedia (HTTP {resp.status_code}).",
+            }
+        data = resp.json()
+        cur = (data.get("current_condition") or [{}])[0]
+        area = (data.get("nearest_area") or [{}])[0]
+        area_name = ""
+        if isinstance(area.get("areaName"), list) and area["areaName"]:
+            area_name = str(area["areaName"][0].get("value") or "")
+        desc = ""
+        if isinstance(cur.get("weatherDesc"), list) and cur["weatherDesc"]:
+            desc = str(cur["weatherDesc"][0].get("value") or "")
+        resolved_city = clean_city or area_name or "Lokasi Anda"
+        temp_c = cur.get("temp_C")
+        feels_c = cur.get("FeelsLikeC")
+        humidity = cur.get("humidity")
+        wind_kmph = cur.get("windspeedKmph")
+        return {
+            "ok": True,
+            "offline": False,
+            "city": resolved_city,
+            "temp_c": str(temp_c) if temp_c is not None else None,
+            "feels_like_c": str(feels_c) if feels_c is not None else None,
+            "humidity": str(humidity) if humidity is not None else None,
+            "wind_kmph": str(wind_kmph) if wind_kmph is not None else None,
+            "condition": desc,
+            "message": f"Cuaca di {resolved_city}: {temp_c}°C ({desc}), kelembapan {humidity}%, angin {wind_kmph} km/jam.",
+        }
+    except Exception:  # noqa: BLE001
+        return {
+            "ok": False,
+            "offline": True,
+            "city": clean_city or "Lokasi Anda",
+            "message": "Tidak dapat terhubung ke layanan cuaca (mode offline). Coba lagi saat online.",
+        }
     finally:
         if own_client:
             http_client.close()

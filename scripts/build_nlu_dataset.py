@@ -184,6 +184,79 @@ NEW_INTENTS: list[dict] = [
             "siapa kamu", "who are you", "keren banget", "mantap jarvis",
         ],
     },
+    {
+        "intent": "weather_check",
+        "label": "Cek Cuaca & Suhu",
+        "example_command": "cek cuaca jakarta",
+        "required_slots": [],
+        "examples": [
+            "cek cuaca", "suhu saat ini", "cuaca hari ini", "cuaca jakarta", "cuaca bandung",
+            "cuaca surabaya", "apakah hari ini hujan", "gimana cuaca sekarang", "ramalan cuaca",
+            "cek suhu udara", "suhu sekarang berapa", "weather today", "check weather",
+            "what is the temperature", "current temperature", "weather in jakarta",
+            "weather forecast", "cuaca di luar", "panas gak hari ini", "info cuaca",
+        ],
+    },
+    {
+        "intent": "stopwatch_start",
+        "label": "Mulai Stopwatch",
+        "example_command": "mulai stopwatch",
+        "required_slots": [],
+        "examples": [
+            "mulai stopwatch", "start stopwatch", "hidupkan stopwatch", "jalankan stopwatch",
+            "bikin stopwatch", "nyalakan stopwatch", "nyalain stopwatch", "start a stopwatch",
+            "stopwatch mulai", "hitung waktu maju", "aktifkan stopwatch", "begin stopwatch",
+        ],
+    },
+    {
+        "intent": "stopwatch_stop",
+        "label": "Hentikan Stopwatch",
+        "example_command": "stop stopwatch",
+        "required_slots": [],
+        "examples": [
+            "stop stopwatch", "hentikan stopwatch", "matikan stopwatch", "berhenti stopwatch",
+            "selesai stopwatch", "akhiri stopwatch", "pause stopwatch", "freeze stopwatch",
+            "stopwatch stop", "matiin stopwatch", "hentikan waktu stopwatch",
+        ],
+    },
+    {
+        "intent": "stopwatch_status",
+        "label": "Cek Status Stopwatch",
+        "example_command": "cek stopwatch",
+        "required_slots": [],
+        "examples": [
+            "cek stopwatch", "status stopwatch", "stopwatch berapa lama", "waktu stopwatch",
+            "lihat stopwatch", "check stopwatch", "stopwatch status", "elapsed stopwatch time",
+            "stopwatch udah jalan berapa lama", "berapa detik stopwatch", "tampilkan stopwatch",
+        ],
+    },
+    {
+        "intent": "password_gen",
+        "label": "Buat Password Kuat",
+        "example_command": "buat password kuat",
+        "required_slots": [],
+        "examples": [
+            "buat password kuat", "generate password", "bikin kata sandi", "buat password 16 karakter",
+            "buat passphrase", "random password", "generate strong password", "bikin password acak",
+            "generate password 20 characters", "buat sandi aman", "buatkan password baru",
+            "create passphrase", "bikin passphrase 4 kata", "password generator", "kata sandi acak",
+        ],
+    },
+    {
+        "intent": "folder_open",
+        "label": "Buka Folder Sistem",
+        "example_command": "buka folder downloads",
+        "required_slots": [],
+        "examples": [
+            "buka folder downloads", "buka folder unduhan", "buka folder dokumen",
+            "buka folder documents", "buka folder desktop", "buka folder pictures",
+            "buka folder gambar", "buka folder video", "buka folder musik",
+            "buka folder vault", "open downloads folder", "open documents folder",
+            "open desktop folder", "open pictures folder", "open vault folder",
+            "tampilkan folder downloads", "masuk folder dokumen", "buka downloads",
+            "buka dokumen", "buka pictures", "buka desktop",
+        ],
+    },
 ]
 
 # Extra colloquial Indonesian, English, Jaksel & Whisper-typo expansions per intent
@@ -367,7 +440,7 @@ def main() -> None:
         final_intents.append(item)
 
     payload = {
-        "version": "3.0.0",
+        "version": "4.0.0",
         "intents": final_intents,
     }
     DATASET_PATH.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

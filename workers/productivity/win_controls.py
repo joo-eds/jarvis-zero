@@ -414,6 +414,51 @@ class WinControlsManager:
         webbrowser.open(final_url)
         return {"opened": True, "url": final_url, "browser": browser or "default", "simulated": False}
 
+    def open_folder(self, target: str, vault_dir: Path | None = None) -> dict[str, Any]:
+        """Open common Windows user folders (Downloads, Documents, Desktop, Pictures, Videos, Music, Vault)."""
+        raw = (target or "").strip().lower()
+        home = Path.home()
+        folder_map: dict[str, Path] = {
+            "downloads": home / "Downloads",
+            "download": home / "Downloads",
+            "unduhan": home / "Downloads",
+            "documents": home / "Documents",
+            "document": home / "Documents",
+            "dokumen": home / "Documents",
+            "desktop": home / "Desktop",
+            "pictures": home / "Pictures",
+            "picture": home / "Pictures",
+            "gambar": home / "Pictures",
+            "foto": home / "Pictures",
+            "videos": home / "Videos",
+            "video": home / "Videos",
+            "music": home / "Music",
+            "musik": home / "Music",
+            "home": home,
+            "user": home,
+            "vault": Path(vault_dir) if vault_dir is not None else (self.db_path.parent.parent / "Vault"),
+        }
+        resolved = folder_map.get(raw)
+        if resolved is None:
+            candidate = Path(target)
+            if candidate.exists() and candidate.is_dir():
+                resolved = candidate
+            else:
+                resolved = home / "Downloads"
+                raw = raw or "downloads"
+        label = raw.title() if raw else resolved.name
+        if self.headless:
+            return {"opened": True, "folder": label, "path": str(resolved), "simulated": True}
+        try:
+            resolved.mkdir(parents=True, exist_ok=True)
+            if sys.platform == "win32":
+                os.startfile(str(resolved))  # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", str(resolved)], shell=False)  # noqa: S603
+            return {"opened": True, "folder": label, "path": str(resolved), "simulated": False}
+        except Exception as exc:  # noqa: BLE001
+            return {"opened": False, "folder": label, "path": str(resolved), "error": str(exc), "simulated": False}
+
     def launch_app(self, target: str, args: list[str] | None = None) -> dict[str, Any]:
         resolved = self.resolve_app(target)
         if not resolved:
@@ -946,30 +991,59 @@ class WinControlsManager:
         return {"ok": True, "pid": target_pid, "name": name}
 
     def battery_network_status(self) -> dict[str, Any]:
-        batt = psutil.sensors_battery()
         battery_info: dict[str, Any] | None = None
-        if batt is not None:
-            secs = batt.secsleft
-            battery_info = {
-                "percent": round(float(batt.percent), 1),
-                "power_plugged": bool(batt.power_plugged),
-                "secs_left": None if secs in (psutil.POWER_TIME_UNLIMITED, psutil.POWER_TIME_UNKNOWN) else int(secs),
-            }
+        try:
+            batt = psutil.sensors_battery()
+            if batt is not None:
+                secs = batt.secsleft
+                battery_info = {
+                    "percent": round(float(batt.percent), 1),
+                    "power_plugged": bool(batt.power_plugged),
+                    "secs_left": None if secs in (psutil.POWER_TIME_UNLIMITED, psutil.POWER_TIME_UNKNOWN) else int(secs),
+                }
+        except Exception:  # noqa: BLE001
+            battery_info = None
 
-        io = psutil.net_io_counters()
-        if_stats = psutil.net_if_stats()
-        active_ifaces = [
-            {"name": name, "is_up": st.isup, "speed_mbps": st.speed}
-            for name, st in if_stats.items()
-            if st.isup
-        ]
+        bytes_sent = 0
+        bytes_recv = 0
+        try:
+            io = psutil.net_io_counters()
+            if io is not None:
+                bytes_sent = int(io.bytes_sent)
+                bytes_recv = int(io.bytes_recv)
+        except Exception:  # noqa: BLE001
+            pass
+
+        active_ifaces: list[dict[str, Any]] = []
+        try:
+            if_stats = psutil.net_if_stats()
+            active_ifaces = [
+                {"name": name, "is_up": st.isup, "speed_mbps": st.speed}
+                for name, st in if_stats.items()
+                if st.isup
+            ]
+        except Exception:  # noqa: BLE001
+            pass
+
+        cpu_pct = 0.0
+        try:
+            cpu_pct = float(psutil.cpu_percent(interval=None))
+        except Exception:  # noqa: BLE001
+            pass
+
+        mem_pct = 0.0
+        try:
+            mem_pct = float(psutil.virtual_memory().percent)
+        except Exception:  # noqa: BLE001
+            pass
+
         return {
             "battery": battery_info,
             "network": {
-                "bytes_sent": int(io.bytes_sent) if io else 0,
-                "bytes_recv": int(io.bytes_recv) if io else 0,
+                "bytes_sent": bytes_sent,
+                "bytes_recv": bytes_recv,
                 "active_interfaces": active_ifaces,
             },
-            "cpu_percent": float(psutil.cpu_percent(interval=None)),
-            "memory_percent": float(psutil.virtual_memory().percent),
+            "cpu_percent": cpu_pct,
+            "memory_percent": mem_pct,
         }

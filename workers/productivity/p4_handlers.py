@@ -87,6 +87,10 @@ def register_handlers(
         lambda p: win.open_url(str(p.get("url", "")), browser=p.get("browser")),
     )
     server.register(
+        "win.open_folder",
+        lambda p: win.open_folder(str(p.get("folder", "downloads")), vault_dir=resolved_paths.vault_dir),
+    )
+    server.register(
         "win.close_app",
         lambda p: win.close_app(str(p.get("target", "")), confirmed=bool(p.get("confirmed", True))),
     )

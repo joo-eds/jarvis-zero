@@ -2102,6 +2102,180 @@ class CommandDispatcher:
                 msg = "Halo! Ada yang bisa kubantu?"
             return {"action": "greeting_smalltalk", "status": "ok", "message": msg}
 
+        if intent == "weather_check":
+            city = str(slots.get("city") or "").strip()
+            try:
+                res = self._call_worker("web_oauth", "web.weather", {"city": city})
+            except Exception:  # noqa: BLE001
+                return {
+                    "action": "weather_check",
+                    "status": "info",
+                    "message": "Tidak dapat mengecek cuaca saat ini (mode offline).",
+                }
+            if res.get("ok"):
+                temp = res.get("temp_c", "?")
+                desc = res.get("condition", "")
+                c_name = res.get("city", city or "Lokasi Anda")
+                return {
+                    "action": "weather_check",
+                    "status": "ok",
+                    "message": str(res.get("message") or f"Cuaca di {c_name}: {temp}°C ({desc})."),
+                    "cards": [
+                        {
+                            "id": "weather-now",
+                            "title": f"{temp}°C · {c_name}",
+                            "subtitle": f"{desc} · Kelembapan {res.get('humidity', '?')}% · Angin {res.get('wind_kmph', '?')} km/j",
+                            "category": "info",
+                            "card_type": "info",
+                            "card_kind": "info",
+                            "meta": res,
+                        }
+                    ],
+                    "data": res,
+                }
+            return {
+                "action": "weather_check",
+                "status": "info",
+                "message": str(res.get("message") or "Cek cuaca memerlukan koneksi internet aktif."),
+                "data": res,
+            }
+
+        if intent == "stopwatch_start":
+            res = self._call_worker("productivity", "win.stopwatch_start", {"label": "Stopwatch"})
+            return {
+                "action": "stopwatch_start",
+                "status": "ok",
+                "message": f"Stopwatch #{res.get('id', 1)} dimulai.",
+                "cards": [
+                    {
+                        "id": f"stopwatch-{res.get('id', 1)}",
+                        "title": "00:00",
+                        "subtitle": f"{res.get('label', 'Stopwatch')} · Berjalan",
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": res,
+                    }
+                ],
+                "data": res,
+            }
+
+        if intent == "stopwatch_stop":
+            st = self._call_worker("productivity", "win.stopwatch_status", {})
+            running = [sw for sw in (st.get("stopwatches") or []) if sw.get("running")]
+            if not running:
+                return {"action": "stopwatch_stop", "status": "info", "message": "Tidak ada stopwatch yang sedang berjalan."}
+            latest = running[-1]
+            res = self._call_worker("productivity", "win.stopwatch_stop", {"id": int(latest["id"])})
+            elapsed = float(res.get("elapsed_s", 0.0))
+            mins = int(elapsed // 60)
+            secs = elapsed - (mins * 60)
+            fmt = f"{mins:02d}:{secs:04.1f}"
+            return {
+                "action": "stopwatch_stop",
+                "status": "ok",
+                "message": f"Stopwatch dihentikan di {fmt}.",
+                "cards": [
+                    {
+                        "id": f"stopwatch-{res.get('id', 1)}",
+                        "title": fmt,
+                        "subtitle": f"{res.get('label', 'Stopwatch')} · Selesai",
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": res,
+                    }
+                ],
+                "data": res,
+            }
+
+        if intent == "stopwatch_status":
+            st = self._call_worker("productivity", "win.stopwatch_status", {})
+            sws = list(st.get("stopwatches") or [])
+            if not sws:
+                return {"action": "stopwatch_status", "status": "info", "message": "Belum ada stopwatch yang aktif."}
+            latest = sws[-1]
+            elapsed = float(latest.get("elapsed_s", 0.0))
+            mins = int(elapsed // 60)
+            secs = elapsed - (mins * 60)
+            fmt = f"{mins:02d}:{secs:04.1f}"
+            state_lbl = "Berjalan" if latest.get("running") else "Berhenti"
+            return {
+                "action": "stopwatch_status",
+                "status": "ok",
+                "message": f"Stopwatch: {fmt} ({state_lbl}).",
+                "cards": [
+                    {
+                        "id": f"stopwatch-{latest.get('id', 1)}",
+                        "title": fmt,
+                        "subtitle": f"{latest.get('label', 'Stopwatch')} · {state_lbl}",
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": latest,
+                    }
+                ],
+                "data": st,
+            }
+
+        if intent == "password_gen":
+            is_phrase = bool(slots.get("passphrase"))
+            if is_phrase:
+                params = {"words": int(slots.get("words") or 4)}
+                out = self.plugin_manager.execute("password_gen", "password.passphrase", params)
+                inner = out.get("result") if isinstance(out.get("result"), dict) else out
+                val = str(inner.get("passphrase") or inner.get("password") or "")
+                sub = f"Passphrase {params['words']} kata (CSPRNG lokal)"
+            else:
+                params = {"length": int(slots.get("length") or 16)}
+                out = self.plugin_manager.execute("password_gen", "password.generate", params)
+                inner = out.get("result") if isinstance(out.get("result"), dict) else out
+                val = str(inner.get("password") or "")
+                sub = f"{len(val)} karakter kuat (CSPRNG lokal)"
+            return {
+                "action": "password_gen",
+                "status": "ok",
+                "message": "Password kuat dibuat secara lokal. Klik Salin di kartu.",
+                "cards": [
+                    {
+                        "id": "pw-generated",
+                        "title": val or "Generated",
+                        "subtitle": sub,
+                        "snippet": val,
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": inner,
+                    }
+                ],
+                "data": out,
+            }
+
+        if intent == "folder_open":
+            folder = str(slots.get("folder") or "downloads").strip().lower()
+            res = self._call_worker("productivity", "win.open_folder", {"folder": folder})
+            lbl = str(res.get("folder") or folder.title())
+            p_str = str(res.get("path") or "")
+            return {
+                "action": "folder_open",
+                "status": "ok" if res.get("opened") else "error",
+                "message": f"Folder {lbl} dibuka." if res.get("opened") else f"Gagal membuka folder {lbl}: {res.get('error', '')}",
+                "cards": [
+                    {
+                        "id": f"folder-{folder}",
+                        "title": lbl,
+                        "subtitle": p_str,
+                        "path": p_str,
+                        "category": "folder",
+                        "card_type": "vault",
+                        "card_kind": "folder",
+                        "is_dir": True,
+                        "meta": res,
+                    }
+                ],
+                "data": res,
+            }
+
         if intent == "routine_run":
             r_name = str(slots.get("routine_name") or raw_text).strip()
             res = self._call_worker("automation", "routines.run", {"name_or_phrase": r_name})

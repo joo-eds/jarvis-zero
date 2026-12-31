@@ -564,6 +564,37 @@ class SlotExtractor:
             if m_rc:
                 slots["routine_name"] = m_rc.group(1).strip()
 
+        # v4.0 Weather city, folder open, password generator slots
+        if intent == "weather_check":
+            m_city = re.search(
+                r"\b(?:cuaca|weather|suhu|temperature)\s+(?:di|in|at)\s+([a-zA-Z][a-zA-Z\s]{1,28})",
+                repaired_lower,
+            ) or re.search(
+                r"\b(?:cuaca|weather)\s+(?!hari\s+ini|sekarang|saat\s+ini|today|forecast|di\s+luar|cek|info|ramalan)([a-zA-Z]{3,24})\b",
+                repaired_lower,
+            )
+            if m_city:
+                city = re.sub(r"\s+(?:hari\s+ini|sekarang|saat\s+ini|today|dong|ya)$", "", m_city.group(1).strip())
+                if city and city not in ("dan", "yang", "apa", "cek", "saat", "ini"):
+                    slots["city"] = city.title()
+
+        if intent == "folder_open":
+            m_fld = re.search(
+                r"\b(downloads?|unduhan|dokumen|documents?|desktop|pictures?|gambar|videos?|musik|music|vault)\b",
+                repaired_lower,
+            )
+            if m_fld:
+                slots["folder"] = m_fld.group(1).lower()
+
+        if intent == "password_gen":
+            slots["passphrase"] = "passphrase" in repaired_lower
+            if slots["passphrase"]:
+                m_w = re.search(r"\b(\d+)\s*(?:kata|words?)\b", repaired_lower)
+                if m_w:
+                    slots["words"] = max(3, min(10, int(m_w.group(1))))
+            elif m_num:
+                slots["length"] = max(8, min(64, int(m_num.group(1))))
+
         # Natural time/date
         due_at, recurrence, text_no_time = self.extract_time(raw, now_utc=now_utc)
         if due_at:

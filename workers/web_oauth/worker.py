@@ -99,6 +99,7 @@ class WebOAuthWorker:
         self.rpc.register("web.monitor_check_all", self._handle_web_monitor_check_all)
         self.rpc.register("web.fetch_extract", self._handle_web_fetch_extract)
         self.rpc.register("web.search", self._handle_web_search)
+        self.rpc.register("web.weather", self._handle_web_weather)
 
         self.rpc.register("gcal.list_events", self._wrap_oauth(self._handle_gcal_list))
         self.rpc.register("gcal.create_event", self._wrap_oauth(self._handle_gcal_create))
@@ -213,6 +214,9 @@ class WebOAuthWorker:
         )
         return {"query": params.get("query", ""), "count": len(cards), "cards": cards}
 
+    def _handle_web_weather(self, params: dict[str, Any]) -> dict[str, Any]:
+        return web_tools.get_weather(str(params.get("city", "")), client=self.http_client)
+
     def _handle_gcal_list(self, params: dict[str, Any]) -> dict[str, Any]:
         return self.gcal.list_events(
             calendar_id=str(params.get("calendar_id", "primary")),
@@ -313,6 +317,9 @@ class WebOAuthWorker:
             base_url=self.youtube_base_url,
         )
         return {"query": params.get("query", ""), "count": len(cards), "cards": cards}
+
+    def _handle_web_weather(self, params: dict[str, Any]) -> dict[str, Any]:
+        return web_tools.get_weather(str(params.get("city", "")), client=self.http_client)
 
     def _handle_youtube_get_stream(self, params: dict[str, Any]) -> dict[str, Any]:
         return youtube.get_stream(
