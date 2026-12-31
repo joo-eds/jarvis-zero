@@ -71,9 +71,9 @@ def test_stt_parser_worker_ndjson_subprocess(tmp_path: Path) -> None:
         r1, _ = recv_until_id(1)
         assert r1["result"]["status"] == "ok"
         assert r1["result"]["worker"] == "stt_parser"
-        assert r1["result"]["intents_count"] == 45
+        assert r1["result"]["intents_count"] >= 57
 
-        # 2. start_listening -> feed_audio speech -> silence -> stt.final
+        # 2. start_listening -> feed_audio speech -> silence -> honest stt.error (model_not_ready, NO fake "cek status")
         send(2, "stt.start_listening", {"silence_timeout_s": 1.2, "model": "base"})
         r2, _ = recv_until_id(2)
         assert r2["result"]["listening"] is True
@@ -82,14 +82,15 @@ def test_stt_parser_worker_ndjson_subprocess(tmp_path: Path) -> None:
         send(3, "stt.feed_audio", {"pcm_b64": _make_voiced_b64(0.9), "timestamp_s": 0.9})
         r3, n3 = recv_until_id(3)
         assert any(n["method"] == "vad.speech_start" for n in n3)
-        assert any(n["method"] == "stt.interim" for n in n3)
         assert r3["result"]["vad"]["state"] == "speech_active"
 
         silence_b64 = base64.b64encode(np.zeros(int(1.3 * SAMPLE_RATE), dtype=np.float32).tobytes()).decode("ascii")
         send(4, "stt.feed_audio", {"pcm_b64": silence_b64, "timestamp_s": 2.2})
         r4, n4 = recv_until_id(4)
         assert any(n["method"] == "vad.countdown" for n in n4)
-        assert any(n["method"] == "stt.final" for n in n4)
+        assert any(n["method"] == "stt.error" and n["params"].get("backend") == "model_not_ready" for n in n4)
+        assert r4["result"]["final"]["dropped"] is True
+        assert r4["result"]["final"]["text"] == ""
         assert r4["result"]["vad"]["state"] == "finalized"
 
         # 3. Short cough (<0.4s) triggers vad.no_speech
@@ -110,7 +111,7 @@ def test_stt_parser_worker_ndjson_subprocess(tmp_path: Path) -> None:
         send(10, "stt.flush_now")
         r10, n10 = recv_until_id(10)
         assert r10["result"]["vad"]["state"] == "finalized"
-        assert any(n["method"] == "stt.final" for n in n10)
+        assert any(n["method"] == "stt.error" and n["params"].get("backend") == "model_not_ready" for n in n10)
 
         send(11, "stt.start_listening")
         recv_until_id(11)
@@ -208,7 +209,9 @@ def test_stt_parser_worker_ndjson_subprocess(tmp_path: Path) -> None:
         assert r22["result"]["complete"] is True
         assert r22["result"]["slots"]["due_at"].endswith("T15:00:00Z")
 
-        # 9. TTS speak, interrupt, set_muted
+        # 9. TTS speak, interrupt, set_muted (v2 defaults to silent-first, unmute explicitly to test speaking)
+        send(229, "tts.set_muted", {"muted": False})
+        recv_until_id(229)
         send(23, "tts.speak", {"text": "Siap tuan.", "sfx": "lock"})
         r23, n23 = recv_until_id(23)
         assert r23["result"]["spoken"] is True

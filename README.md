@@ -1,6 +1,13 @@
-# JARVIS Zero
+# JARVIS Zero (v2.0)
 
-Asisten desktop Windows 10/11 **100% tanpa LLM dan tanpa AI API key** dengan antarmuka **Iron Man Holo HUD**, wake trigger tepuk tangan 2x (*prok-prok*) + triple-clap/snap terlatih lokal, dan arsitektur modular **8 worker Python terisolasi + central dispatcher + sandboxed `skills/`**.
+Asisten desktop Windows 10/11 **100% full local, tanpa LLM dan tanpa AI API key** dengan tampilan **Full-Screen 70% Translucent Overlay + Minimalist Voice Circle**, **Faster-Whisper INT8 offline STT**, **NLU Semantik Lokal**, **Multi-Cluster Clap Wake** (tahan variasi jarak dekat/sedang/jauh), **Kartu Hasil Besar & Interaktif**, dan **Routines & Automation simpel**.
+
+## Pembaruan Besar v2.0 (Milestones M1–M5)
+- **M1 — Real Offline STT & NLU Semantik Lokal:** Menghapus fallback palsu `"cek status"`, mengaktifkan `faster-whisper` INT8 + `ModelManager` (unduh otomatis dengan progress bar jujur di Onboarding/Pengaturan), normalizer slang ID/EN + perbaikan fonetik Whisper, **Unified Tool Registry** (`57` intent), **self-learning** koreksi lokal (`nlu_corrections`), dan kontrol OS/aplikasi Windows nyata (fuzzy app launcher, media, window snap, volume/kecerahan relatif, jam, kalkulator, baterai, timer).
+- **M2 — Multi-Cluster Clap Detector & Trainer 6 Pasang:** Dynamic Gain Normalization + `ClapProfile` v2 (menyimpan variasi `near/medium/far` + blacklist suara pengganggu `"Bukan tepukan"` + keyboard burst guard + tempo fleksibel `120–850 ms`), wizard training simpel **~25 detik** (2 detik diam + 6 variasi tepuk), ganti mikrofon cepat, dan wake word lokal opsional (*"Hey Jarvis"*).
+- **M3 — Full-Screen 70% Overlay & Fluid Voice Circle:** Tampilan penuh transparan `70%` (`backdrop-filter: blur(22px)`), lingkaran suara organik di tengah layar, respon teks bergaya ketikan halus (*smooth typewriter*), serta kartu hasil besar interaktif (Folder SVG peek, Gambar/Screenshot Quick Look + OCR, Dokumen, Media, Info, drag-out, hover Copy/Pin Sticky).
+- **M4 — Glass Drawer 4 Menu, Simple Routines & First-Run Onboarding:** Navigasi sekunder dirapikan ke Glass Drawer (**4 menu inti**: `Routines & Automation`, `Perpustakaan & File`, `Latih Tepukan`, `Pengaturan` dengan bagian `Advanced / Pengembang` tersembunyi), Automation dirombak jadi **Routine & Resep Simpel** (preset siap pakai, blok langkah vertikal, buat dari kalimat natural — tanpa editor JSON/DAG), dan Onboarding 1 layar.
+- **M5 — Verifikasi Menyeluruh & GitHub Actions `.exe`:** Suite tes `pytest` v2 (37+ kalimat natural, multi-jarak tepuk, blacklist, routines), audit E2E Playwright Chromium (`1440×900` & `900×640`), CI Linux/Windows (`cargo test` + `cargo check`), dan auto-build installer Windows NSIS + Portable ZIP.
 
 ## Dokumentasi Lengkap (Agent-Ready)
 

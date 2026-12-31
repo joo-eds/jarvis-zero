@@ -78,7 +78,7 @@ def test_double_clap_too_fast_or_too_slow_ignored() -> None:
     too_fast = _build_double_clap(interval_ms=95.0)
     assert _feed_signal(detector, too_fast, start_time_s=0.0) == []
 
-    too_slow = _build_double_clap(interval_ms=820.0)
+    too_slow = _build_double_clap(interval_ms=1050.0)
     assert _feed_signal(detector, too_slow, start_time_s=5.0) == []
 
 

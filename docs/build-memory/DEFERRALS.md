@@ -16,7 +16,7 @@
 
 ## 2. Physical Windows 10/11 Hardware, Win32 & Live OAuth2 Checks
 
-All worker pipelines and HUD interactions have been verified deterministically offline (`103/103` pytest, `13/13` Vitest, `77/77` Playwright E2E). The following physical OS/hardware/live-credential integrations require manual verification on a physical Windows 10/11 workstation:
+All worker pipelines and HUD interactions have been verified deterministically offline (`112/112` pytest, `14/14` Vitest, `55/55` v2.0 Playwright E2E). The following physical OS/hardware/live-credential integrations require manual verification on a physical Windows 10/11 workstation:
 
 | Item | Reason Deferred / Offline-Mocked | Code Path Ready? | Verification Required on Physical Windows 10/11 |
 | :--- | :--- | :--- | :--- |
@@ -28,5 +28,6 @@ All worker pipelines and HUD interactions have been verified deterministically o
 | Real `dxcam` / `mss` Multi-Monitor Region Screenshot | Automated tests verify headless synthetic/image path | Yes (`workers/productivity/screenshot.py`) | Capture fullscreen & drag-region screenshot on desktop and verify HUD hides cleanly (`150 ms`) |
 | Live `Windows.Media.Ocr` & `pycaw` Audio/Brightness Controls | Smoke-tested on WinRT/Python; full desktop UI & laptop WMI brightness vary by OEM | Yes (`workers/vision/ocr.py`, `workers/productivity/win_controls.py`) | Capture text on screen via `"baca layar"` and toggle laptop volume/brightness |
 | Live Google Calendar, Google Docs & Spotify OAuth2 Consents | Tested via `httpx.MockTransport`, PKCE loopback server, & real `CryptProtectData` DPAPI roundtrip | Yes (`workers/web_oauth/*`) | Run one-time desktop PKCE sign-in with real client IDs and verify `data/oauth.vault` token refresh |
-| Optional Accelerator Models (`faster-whisper`, `Silero VAD ONNX`, `Piper TTS`, `yt-dlp`) | Core runs deterministically with installed Python 3.14 packages + pure-NumPy/ONNX fallbacks | Yes (`workers/stt_parser/*`, `workers/web_oauth/youtube.py`) | Optionally place `models/silero_vad.onnx`, Faster-Whisper INT8 cache, and Piper voice under `%LOCALAPPDATA%\JarvisZero\models\` |
+| Local `faster-whisper` & Optional Multilingual ONNX Model Download | `faster-whisper-1.2.1` + `ctranslate2-4.9.5` are installed, while model weights are NOT bundled in Git/NSIS installer to stay lightweight; headless tests skip network downloads (`JARVIS_STT_HEADLESS=1`) | Yes (`workers/stt_parser/model_manager.py`, `src/components/onboardingView.ts`) | On first launch, choose `tiny`/`base`/`small`/`medium` in Onboarding to download weights locally into `%LOCALAPPDATA%\JarvisZero\models\` (and verify offline STT accuracy after download) |
+| Optional Extra Accelerators (`Silero VAD ONNX`, `Piper TTS`, `yt-dlp`) | Core runs deterministically with installed Python packages + pure-NumPy/ONNX fallbacks; TTS is silent-first (`tts_muted: true`) by default | Yes (`workers/stt_parser/*`, `workers/web_oauth/youtube.py`) | Optionally place `models/silero_vad.onnx` and Piper voice under `%LOCALAPPDATA%\JarvisZero\models\` |
 | GPU Utilization Telemetry (NVML / Windows PDH) | Telemetry reports `gpu_percent: null` honestly (`N/A` in UI) when no PDH/NVML provider is active | Yes (`telemetry.rs`, `dev_bridge.py`) | Optionally wire NVML/PDH sensor if discrete GPU telemetry is desired |

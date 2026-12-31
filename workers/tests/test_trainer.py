@@ -61,7 +61,7 @@ def test_full_3_step_training_wizard_saves_profile_and_scores_live_test(tmp_path
     session.start_clap_capture()
     assert session.state == "capturing"
 
-    bad_updates, t = _feed(session, _make_pair(interval_ms=850.0, seed=99), start_t=t + 0.5)
+    bad_updates, t = _feed(session, _make_pair(interval_ms=1050.0, seed=99), start_t=t + 0.5)
     assert session.captured_pairs == 0
     assert any(u.get("accepted") is False for u in bad_updates)
 

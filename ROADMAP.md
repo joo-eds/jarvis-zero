@@ -1,3 +1,15 @@
+## v2.0 Overhaul — Full Local STT, Semantic NLU, Multi-Cluster Clap & Minimalist Voice Circle (`M1`–`M5`) — **COMPLETE**
+
+| Milestone | Scope | Key Modules | Status |
+| :--- | :--- | :--- | :--- |
+| **`M1`** | Real `faster-whisper` INT8 STT (hapus fallback `"cek status"`), `ModelManager`, normalizer ID/EN/Whisper, `UnifiedToolRegistry` (57 intent), `CorrectionMemory` self-learning, kontrol OS & fuzzy app discovery | `workers/stt_parser/{transcriber,model_manager,normalizer,tool_registry,semantic_nlu,parser,slots,worker}.py`, `workers/productivity/{win_controls,p4_handlers}.py`, `workers/common/dispatcher.py` | **Complete** |
+| **`M2`** | Dynamic Gain Normalization, `ClapProfile` v2 multi-cluster (`near/medium/far`) + blacklist `"Bukan tepukan"` + keyboard guard, 6-pair trainer, mic hot-switch, wake word lokal opsional | `workers/audio_wake/{dsp,clap_detector,trainer,audio_io,wakeword,worker}.py` | **Complete** |
+| **`M3`** | Full-screen 70% dark translucent overlay, `VoiceCircle` fluid organic orb, smooth typewriter response, adaptive 1/2/3/scroll large interactive floating cards + Quick Look / Folder Peek | `src/styles/{tokens,hud}.css`, `src/components/{voiceCircle,resultCards,stageView}.ts`, `src-tauri/src/{commands,main}.rs` | **Complete** |
+| **`M4`** | 4-menu slide-over `GlassDrawer`, 1-level simple `RoutineManager` Automation (presets + vertical steps + natural sentence creator), clean 6-pair Trainer UI, First-Run Onboarding, `Advanced` settings section | `workers/automation/{routines,worker}.py`, `src/components/{glassDrawer,automationView,clapWizardView,onboardingView,settingsView}.ts`, `src/main.ts` | **Complete** |
+| **`M5`** | v2 automated tests (37+ natural phrases, multi-distance clap, routines), Playwright Chromium E2E audit v2, GitHub Actions CI (`verify-linux`, `verify-windows`, `e2e-hud`) & Windows NSIS `.exe` build | `workers/tests/test_v2_*.py`, `src/tests/store.test.ts`, `scripts/audit_hud_e2e.py`, `.github/workflows/{ci,build-windows}.yml` | **Complete** |
+
+---
+
 # ROADMAP.md — Systematic 7-Phase Execution Plan (Core → Full Cognitive & Automation Suite)
 
 > Total systematic plan: **7 Phases · 36 Atomic Tickets (`T1`–`T36`)**  

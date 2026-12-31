@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { renderAutomationView } from "../components/automationView";
+import { renderClapWizardView } from "../components/clapWizardView";
 import { renderDeckView } from "../components/deckView";
+import { renderGlassDrawer } from "../components/glassDrawer";
 import { renderKnowledgeView } from "../components/knowledgeView";
+import { renderOnboardingView } from "../components/onboardingView";
+import { renderSpatialCards } from "../components/resultCards";
+import { renderStageView } from "../components/stageView";
 import { DEFAULT_SETTINGS, JarvisStore, type VaultCard } from "../state/store";
 
 describe("JarvisStore state machine & Phase 1 interactions", () => {
@@ -61,9 +67,12 @@ describe("JarvisStore state machine & Phase 1 interactions", () => {
 });
 
 describe("JarvisStore Phase 2-7 transitions", () => {
-  it("preserves Phase 1 settings and exposes Phase 5-7 defaults", () => {
-    expect(DEFAULT_SETTINGS.sensitivity_multiplier).toBe(4.0);
-    expect(DEFAULT_SETTINGS.stt_model).toBe("base");
+  it("exposes v2.0 defaults aligned with multi-distance clap, local STT & silent-first UI", () => {
+    expect(DEFAULT_SETTINGS.sensitivity_multiplier).toBe(3.2);
+    expect(DEFAULT_SETTINGS.stt_model).toBe("small");
+    expect(DEFAULT_SETTINGS.tts_muted).toBe(true);
+    expect(DEFAULT_SETTINGS.clap_sensitivity_preset).toBe("balanced");
+    expect(DEFAULT_SETTINGS.onboarding_completed).toBe(false);
     expect(DEFAULT_SETTINGS.focus_pomodoro_min).toBe(25);
     expect(DEFAULT_SETTINGS.focus_break_min).toBe(5);
     expect(DEFAULT_SETTINGS.speaker_verify_enabled).toBe(false);
@@ -71,6 +80,74 @@ describe("JarvisStore Phase 2-7 transitions", () => {
     expect(DEFAULT_SETTINGS.triple_clap_command).toBe("screenshot");
     expect(DEFAULT_SETTINGS.proactive_rules_enabled).toBe(true);
     expect(DEFAULT_SETTINGS.clipboard_poll_ms).toBe(600);
+  });
+
+  it("renders v2.0 Voice Circle stage, spatial cards, 4-menu Glass Drawer, simple Automation, 6-pair Trainer & Onboarding", () => {
+    const store = new JarvisStore();
+    const stageHtml = renderStageView(store.state, {
+      displayResponse: "Siap, Chrome dibuka.",
+      isTyping: false,
+      cards: [{ id: 1, title: "Folder Proyek", path: "Vault", category: "vault", card_kind: "folder", item_count: 5 }],
+      showFalseClapBtn: true,
+      canUndo: true,
+      sttModelReady: false,
+      micMenuOpen: false,
+      audioDevices: [],
+      selectedMicIndex: null,
+    });
+    expect(stageHtml).toContain("voice-circle-canvas");
+    expect(stageHtml).toContain("Bukan tepukan");
+    expect(stageHtml).toContain("Folder Proyek");
+
+    const cardsHtml = renderSpatialCards([
+      { id: "i1", title: "14:30", subtitle: "Kamis", card_kind: "info" },
+      { id: "f1", title: "Vault", path: "Vault", card_kind: "folder" },
+      { id: "d1", title: "Notes.md", path: "Vault/notes/n.md", card_kind: "document", extension: ".md" },
+    ]);
+    expect(cardsHtml).toContain("count-3");
+    expect(cardsHtml).toContain("folder-illus");
+
+    const drawerHtml = renderGlassDrawer("automation", "<p>Body</p>");
+    expect((drawerHtml.match(/drawer-nav-item/g) ?? []).length).toBe(4);
+
+    const autoHtml = renderAutomationView(store.state, {
+      presets: [{ name: "Mode Kerja", trigger_phrase: "mode kerja", steps: [{ type: "open_app", value: "vscode" }] }],
+      routines: [],
+      workspaces: [],
+      rules: [],
+      macros: [],
+      draftName: "Ngoding",
+      draftTrigger: "mode ngoding",
+      draftSteps: [{ type: "open_app", value: "vscode" }],
+    });
+    expect(autoHtml).toContain("Mode Kerja");
+    expect(autoHtml).toContain('value="Ngoding"');
+    expect(autoHtml).not.toContain("edges_json");
+
+    const trainerHtml = renderClapWizardView(store.state);
+    expect(trainerHtml).toContain("Latih Tepukan");
+    expect(trainerHtml).not.toContain("Simulasi (Dev)");
+    expect(trainerHtml).not.toContain("1–4 kHz");
+
+    const onbHtml = renderOnboardingView({
+      audioDevices: [],
+      selectedMicIndex: null,
+      selectedModel: "small",
+      modelStatus: {
+        stt_ready: false,
+        active_stt_model: "small",
+        installed_whisper: [],
+        embedding_ready: false,
+        downloading: false,
+        progress_pct: 0,
+        stage: "idle",
+        message: "",
+        error: null,
+      },
+      liveLevel: 0,
+    });
+    expect(onbHtml).toContain("Belum diunduh");
+    expect(onbHtml).toContain("Faster-Whisper");
   });
 
   it("tracks VAD silence countdown, interim transcript, and final transcript", () => {
