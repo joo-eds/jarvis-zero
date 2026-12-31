@@ -32,6 +32,7 @@ export interface StageViewModel {
   selectedMicIndex: number | null;
   activeTimers?: ActiveTimerItem[];
   pendingTasksCount?: number;
+  commandDraft?: string;
 }
 
 function fmtClock(sec: number): string {
@@ -303,6 +304,7 @@ export function renderStageView(state: JarvisAppState, vm: StageViewModel): stri
           id="command-input"
           class="command-pill-input"
           type="text"
+          value="${esc(vm.commandDraft ?? "")}"
           placeholder="Ketik perintah atau bicara langsung..."
         />
         <button id="btn-region-shot" class="icon-btn" type="button" title="Screenshot area" aria-label="Screenshot area" style="height:34px;min-width:34px;padding:0">

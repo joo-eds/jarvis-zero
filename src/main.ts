@@ -40,6 +40,7 @@ let showFalseClapBtn = false;
 let canUndo = false;
 let displayResponse = "";
 let isTyping = false;
+let commandDraft = "";
 let activeCards: RichCardItem[] = [];
 let audioDevices: AudioDeviceOption[] = [];
 let modelStatus: (ModelStatusSnapshot & { stt_loading?: boolean; stt_loaded?: boolean; loaded_model_size?: string | null }) | null = null;
@@ -837,6 +838,7 @@ function render(): void {
       selectedMicIndex: store.state.settings.mic_device_index ?? null,
       activeTimers,
       pendingTasksCount: tasksList.filter((t) => t.status === "todo").length,
+      commandDraft,
     });
   }
 
@@ -1084,13 +1086,17 @@ function bindEvents(): void {
     render();
   });
 
-  // Command input
+  // Command input (persists across background live-chip refreshes!)
+  document.getElementById("command-input")?.addEventListener("input", (e) => {
+    commandDraft = (e.target as HTMLInputElement).value;
+  });
   document.getElementById("command-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
     const inp = document.getElementById("command-input") as HTMLInputElement | null;
-    const val = inp?.value.trim() ?? "";
+    const val = (inp?.value || commandDraft).trim();
     if (!val) return;
-    inp!.value = "";
+    commandDraft = "";
+    if (inp) inp.value = "";
     void executeCommand(val);
   });
 
