@@ -1,0 +1,4 @@
+# Phase 1 Windows audio dependencies (no LLM / no AI API key)
+numpy>=1.26
+sounddevice>=0.4.6
+PyAudioWPatch>=0.2.12.6

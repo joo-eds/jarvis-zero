@@ -1,0 +1,71 @@
+id,area,decision,target_phase,status,artifact
+Q1,Runtime & UI,Tauri (Rust + WebView2) + Python sidecar workers,1,implemented,src-tauri/ + workers/
+Q2,Budget Standby,Hot standby 200-400 MB RAM for instant response,1-2,partial_p1,src-tauri/crates/jarvis-core/src/telemetry.rs
+Q3,Process Topology,Modular multi-service isolated workers,1,implemented,src-tauri/crates/jarvis-core/src/supervisor.rs
+Q4,Startup & Distribution,Windows auto-start tray + portable folder/.exe,1-4,partial_p1,src-tauri/crates/jarvis-core/src/window_win.rs + scripts/build-windows.ps1
+Q5,Local Storage,Hybrid SQLite + FTS5 + Vault folder,1,implemented,src-tauri/crates/jarvis-core/src/db.rs + workers/common/paths.py
+Q6,Config Management,Full GUI Settings inside Jarvis HUD,1,implemented,src/components/settingsView.ts + src-tauri/crates/jarvis-core/src/config.rs
+Q7,Offline vs Online,Strict Offline-First core,1,implemented,workers/audio_wake/
+Q8,Command Language,Natural ID/EN code-switching,2,planned,docs/build-memory/DEFERRALS.md
+Q9,Action Safety,Tiered safety (safe instant; risky confirm),1,implemented,src/components/toastManager.ts + src/state/store.ts
+Q10,Backup & Sync,Local laptop only without cloud sync,1,implemented,src-tauri/crates/jarvis-core/src/paths.rs
+Q11,Clap Engine,Hybrid DSP gate + MFCC spectral profile (1-4 kHz),1,implemented,workers/audio_wake/dsp.py + workers/audio_wake/clap_detector.py
+Q12,Training Flow,GUI wizard: 3s noise -> 8x double-clap -> live match test,1,implemented,workers/audio_wake/trainer.py + src/components/clapWizardView.ts
+Q13,False Positive Guard,150-650ms window + 1.5s cooldown + WASAPI loopback suppression,1,implemented,workers/audio_wake/clap_detector.py + workers/audio_wake/audio_io.py
+Q14,Fallback Trigger,Ctrl+Alt+Space global hotkey + system tray click,1,implemented,src-tauri/src/main.rs
+Q15,Mic Handling,Follow Windows Default Mic + hot-plug safe,1,implemented_unverified_win,workers/audio_wake/audio_io.py
+Q16,Clap While Open,Re-trigger listening / interrupt output,1,implemented,src-tauri/src/main.rs + src/state/store.ts
+Q17,Privacy Indicator,System tray icon only (Green/Cyan/Gray),1,implemented,src-tauri/src/main.rs + src-tauri/icons/
+Q18,Fullscreen / Game,Always-on-top over fullscreen/borderless apps,1,implemented_unverified_win,src-tauri/tauri.conf.json
+Q19,Multi-Monitor,Appear on cursor monitor (DPI-aware),1,implemented_unverified_win,src-tauri/crates/jarvis-core/src/window_win.rs
+Q20,Room Sensitivity,Continuous adaptive noise floor,1,implemented,workers/audio_wake/dsp.py
+Q21,STT Engine,Faster-Whisper base/small INT8 warm in RAM,2,planned,docs/build-memory/DEFERRALS.md
+Q22,STT Acceleration,CPU INT8 / optional GPU CUDA/DirectML,2,planned,docs/build-memory/DEFERRALS.md
+Q23,VAD Engine,Silero VAD ONNX + RMS fallback,2,planned,docs/build-memory/DEFERRALS.md
+Q24,Silence Timer UX,Countdown ring 2.0s->0s with Enter/Esc,1-2,ui_ready_p1,src/components/arcVisualizer.ts
+Q25,Live Preview,Interim rolling decode + locked final,2,planned,docs/build-memory/DEFERRALS.md
+Q26,No-Speech Guard,Min 0.4s + no_speech_prob filter,2,planned,docs/build-memory/DEFERRALS.md
+Q27,SFX & TTS,Subtle sci-fi SFX + offline Piper/SAPI TTS,2,setting_ready_p1,src/components/settingsView.ts
+Q28,Stay-Open,Stay open until tutup/tidur/selesai/diam or close,1,implemented,src/state/store.ts + src/components/commandBar.ts
+Q29,Chained Commands,Split by terus/lalu/kemudian/sama/dan,2,planned,docs/build-memory/DEFERRALS.md
+Q30,Hybrid Input,Always-ready voice + keyboard command bar,1,implemented,src/components/commandBar.ts
+Q31,Parser Pipeline,Regex -> rapidfuzz -> TF-IDF/LR,2,planned,docs/build-memory/DEFERRALS.md
+Q32,Slot Extraction,Natural ID/EN date/time/app/URL/order slots,2,planned,docs/build-memory/DEFERRALS.md
+Q33,Context Memory,Short-term stack 10 items,2,planned,docs/build-memory/DEFERRALS.md
+Q34,Disambiguation,Top-3 suggestion chips (click or say 1-3),2,planned,docs/build-memory/DEFERRALS.md
+Q35,Slot Filling,Multi-turn missing slot prompt,2,planned,docs/build-memory/DEFERRALS.md
+Q36,Macro / Routine,GUI Macro Builder,4,planned,docs/build-memory/DEFERRALS.md
+Q37,Undo & Log,Searchable action_log + 1-click Undo,1-2,log_ready_p1,src-tauri/crates/jarvis-core/src/db.rs + src/components/workersView.ts
+Q38,Confirmation,3s countdown (medium) + explicit Ya/Batal (high),1,implemented,src/components/toastManager.ts
+Q39,Error Recovery,Self-diagnostic toast + Retry/Settings/Copy Error,1,implemented,src/components/toastManager.ts + src/components/workersView.ts
+Q40,Extensibility,Modular skill registry + drop-in skills/ manifest,1-4,dir_ready_p1,src-tauri/crates/jarvis-core/src/paths.rs
+Q41,UI Aesthetics,True Iron Man Holo (chamfer cyan-blue obsidian),1,implemented,src/styles/tokens.css + src/components/arcVisualizer.ts
+Q42,Standby UI,100% hidden in System Tray until summoned,1,implemented,src-tauri/tauri.conf.json
+Q43,Active Layout,Full floating Command Deck centered,1,implemented,src/components/deckView.ts
+Q44,File/Result Cards,Interactive cards with preview/badges/actions,1-3,shell_ready_p1,src/components/deckView.ts
+Q45,Card Selection,[1][2][3] voice/keyboard/click/drag-out,1-3,shell_ready_p1,src/components/deckView.ts + src/state/store.ts
+Q46,Focus Stealing,Always take keyboard focus on summon + capture prev_hwnd,1,implemented,src-tauri/src/main.rs + src-tauri/crates/jarvis-core/src/window_win.rs
+Q47,Motion & Visualizer,60fps FFT Arc Ring + GPU-light idle pause,1,implemented,src/components/arcVisualizer.ts
+Q48,Telemetry Strip,CPU/RAM/Jarvis/GPU/Temp/Bat/Net/Workers live strip,1,implemented,src-tauri/crates/jarvis-core/src/telemetry.rs + src/components/telemetryStrip.ts
+Q49,Card Pinning,Detach sticky semi-transparent holo cards,1-3,shell_ready_p1,src/components/deckView.ts + src/state/store.ts
+Q50,Reminder Toast,Custom Jarvis toast (Snooze 5m/15m/1h Selesai),1-3,shell_ready_p1,src/components/toastManager.ts
+Q51,Reminders Engine,SQLite persistent recurring + missed alerts,3,schema_ready_p1,src-tauri/crates/jarvis-core/src/db.rs
+Q52,Notes Engine,Markdown Vault/notes + FTS5 + auto #tag,3,schema_ready_p1,src-tauri/crates/jarvis-core/src/db.rs
+Q53,Clipboard Engine,Real-time 500 cap dedupe pin sensitive skip,3,schema_ready_p1,src-tauri/crates/jarvis-core/src/db.rs
+Q54,Screenshot Modes,Full screen & drag region,3,planned,docs/build-memory/DEFERRALS.md
+Q55,File Vault Search,Dual index Vault + Downloads/Docs/Desktop,3,schema_ready_p1,src-tauri/crates/jarvis-core/src/db.rs
+Q56,Ask File (0-LLM),Metadata preview regex search TF-IDF keywords,3,planned,docs/build-memory/DEFERRALS.md
+Q57,Word Generator,python-docx 4 templates,3,planned,docs/build-memory/DEFERRALS.md
+Q58,Auto-Type,SendInput char-by-char with Esc kill-switch,3,planned,docs/build-memory/DEFERRALS.md
+Q59,OCR Engine,Windows.Media.Ocr built-in,3,planned,docs/build-memory/DEFERRALS.md
+Q60,QR Scanner,zxing-cpp screen/region/clipboard,3,planned,docs/build-memory/DEFERRALS.md
+Q61,Web Status,HTTP/latency/redirect/DNS/SSL + monitor,4,schema_ready_p1,src-tauri/crates/jarvis-core/src/db.rs
+Q62,Fetch Website,httpx + trafilatura/selectolax export,4,planned,docs/build-memory/DEFERRALS.md
+Q63,Read Google,Zero-AI DuckDuckGo/SearXNG/GCSE 5 cards,4,planned,docs/build-memory/DEFERRALS.md
+Q64,Google Calendar,Full OAuth2 read/create/update/delete,4,planned,docs/build-memory/DEFERRALS.md
+Q65,Google Docs,Full OAuth2 search/read/append/create,4,planned,docs/build-memory/DEFERRALS.md
+Q66,Spotify,Full Web API OAuth2 search/play/control,4,planned,docs/build-memory/DEFERRALS.md
+Q67,YouTube,yt-dlp 0-API cards [1][2][3],4,planned,docs/build-memory/DEFERRALS.md
+Q68,Light Analytics,CSV/Excel stats text stats JSON diff hash,4,planned,docs/build-memory/DEFERRALS.md
+Q69,Windows Controls,App index volume brightness lock Wi-Fi/BT timer kill,4,schema_ready_p1,src-tauri/crates/jarvis-core/src/db.rs
+Q70,Roadmap,4-phase incremental build,1,implemented,docs/build-memory/BUILD_INDEX.md
