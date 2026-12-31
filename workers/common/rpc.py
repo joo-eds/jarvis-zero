@@ -24,9 +24,9 @@ class RpcRequest:
     params: dict[str, Any]
 
 
-def log_stderr(message: str) -> None:
+def log_stderr(message: str, worker: str = "audio_wake") -> None:
     """Emit diagnostic logs exclusively to stderr so stdout stays pure NDJSON."""
-    sys.stderr.write(f"[audio_wake] {message}\n")
+    sys.stderr.write(f"[{worker}] {message}\n")
     sys.stderr.flush()
 
 
@@ -77,10 +77,24 @@ HandlerFn = Callable[[dict[str, Any]], Any]
 class JsonRpcServer:
     """Thread-safe NDJSON JSON-RPC 2.0 server over stdin/stdout."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        worker_name: str = "worker",
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        self.worker_name = worker_name
         self._handlers: dict[str, HandlerFn] = {}
         self._write_lock = threading.Lock()
-        self._stop_event = threading.Event()
+        self._stop_event = stop_event if stop_event is not None else threading.Event()
+        self.register("shutdown", self._default_shutdown)
+
+    @property
+    def stop_event(self) -> threading.Event:
+        return self._stop_event
+
+    def _default_shutdown(self, _params: dict[str, Any]) -> dict[str, Any]:
+        self.request_stop()
+        return {"bye": True}
 
     def register(self, method: str, handler: HandlerFn) -> None:
         self._handlers[method] = handler
@@ -123,11 +137,13 @@ class JsonRpcServer:
                         self._write_line(make_error(req_id, -32601, f"Method not found: {req.method}"))
                     continue
                 result = handler(req.params)
+                if req.method == "shutdown":
+                    self._stop_event.set()
                 if req_id is not None:
                     self._write_line(make_response(req_id, result))
             except RpcError as exc:
                 self._write_line(make_error(req_id, exc.code, exc.message, exc.data))
             except Exception as exc:  # noqa: BLE001
-                log_stderr(f"RPC handler exception: {exc}")
+                log_stderr(f"RPC handler exception: {exc}", worker=self.worker_name)
                 if req_id is not None:
                     self._write_line(make_error(req_id, -32000, str(exc)))

@@ -21,6 +21,7 @@ class JarvisPaths:
     settings_db: Path
     jarvis_db: Path
     clap_profile: Path
+    oauth_vault: Path
 
     def ensure_dirs(self) -> None:
         for directory in (
@@ -62,6 +63,7 @@ def resolve_paths() -> JarvisPaths:
         settings_db=config_dir / "settings.sqlite",
         jarvis_db=data_dir / "jarvis.db",
         clap_profile=config_dir / "clap_profile.json",
+        oauth_vault=data_dir / "oauth.vault",
     )
     paths.ensure_dirs()
     return paths

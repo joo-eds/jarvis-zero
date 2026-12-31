@@ -1,0 +1,473 @@
+"""Bilingual ID/EN slot extraction, natural time/date parsing, and missing-slot validation."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+ORDINAL_MAP: dict[str, int] = {
+    "1": 1,
+    "satu": 1,
+    "pertama": 1,
+    "kesatu": 1,
+    "first": 1,
+    "one": 1,
+    "2": 2,
+    "dua": 2,
+    "kedua": 2,
+    "second": 2,
+    "two": 2,
+    "3": 3,
+    "tiga": 3,
+    "ketiga": 3,
+    "third": 3,
+    "three": 3,
+    "4": 4,
+    "empat": 4,
+    "keempat": 4,
+    "fourth": 4,
+    "four": 4,
+    "5": 5,
+    "lima": 5,
+    "kelima": 5,
+    "fifth": 5,
+    "five": 5,
+    "6": 6,
+    "enam": 6,
+    "six": 6,
+    "7": 7,
+    "tujuh": 7,
+    "seven": 7,
+    "8": 8,
+    "delapan": 8,
+    "eight": 8,
+    "9": 9,
+    "sembilan": 9,
+    "nine": 9,
+    "10": 10,
+    "sepuluh": 10,
+    "ten": 10,
+}
+
+WEEKDAY_MAP: dict[str, tuple[int, str]] = {
+    "senin": (0, "MON"),
+    "monday": (0, "MON"),
+    "mon": (0, "MON"),
+    "selasa": (1, "TUE"),
+    "tuesday": (1, "TUE"),
+    "tue": (1, "TUE"),
+    "rabu": (2, "WED"),
+    "wednesday": (2, "WED"),
+    "wed": (2, "WED"),
+    "kamis": (3, "THU"),
+    "thursday": (3, "THU"),
+    "thu": (3, "THU"),
+    "jumat": (4, "FRI"),
+    "jum'at": (4, "FRI"),
+    "friday": (4, "FRI"),
+    "fri": (4, "FRI"),
+    "sabtu": (5, "SAT"),
+    "saturday": (5, "SAT"),
+    "sat": (5, "SAT"),
+    "minggu": (6, "SUN"),
+    "ahad": (6, "SUN"),
+    "sunday": (6, "SUN"),
+    "sun": (6, "SUN"),
+}
+
+APP_ALIASES: dict[str, str] = {
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "browser": "chrome",
+    "edge": "msedge",
+    "firefox": "firefox",
+    "vscode": "code",
+    "vs code": "code",
+    "code": "code",
+    "notepad": "notepad",
+    "explorer": "explorer",
+    "file explorer": "explorer",
+    "terminal": "wt",
+    "powershell": "powershell",
+    "cmd": "cmd",
+    "spotify": "spotify",
+    "whatsapp": "whatsapp",
+    "discord": "discord",
+    "word": "winword",
+    "excel": "excel",
+    "kalkulator": "calc",
+    "calculator": "calc",
+    "calc": "calc",
+}
+
+FILE_EXT_PATTERN = r"(?:txt|md|pdf|docx|doc|csv|xlsx|xls|json|py|rs|ts|js|sh|ps1|bat|cmd|yml|yaml|toml|png|jpg|jpeg|wav|log)"
+
+URL_RE = re.compile(
+    r"(https?://[^\s\"'<>]+|\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|id|co\.id|ai|app|gov|edu)(?:/[^\s\"'<>]*)?)",
+    re.IGNORECASE,
+)
+PATH_RE = re.compile(
+    rf"(?:(?<=^)|(?<=[\s\"']))([a-zA-Z]:[\\/][^\s\"']+|(?:Vault|\.|~)/[^\s\"']+|[\w.-]+(?:[\\/][\w.-]+)+\.{FILE_EXT_PATTERN}\b|/[\w./-]+\.{FILE_EXT_PATTERN}\b|\b[\w.-]+\.{FILE_EXT_PATTERN}\b)",
+    re.IGNORECASE,
+)
+TAG_RE = re.compile(r"#([a-zA-Z0-9_-]+)")
+QUOTED_RE = re.compile(r'"([^"]+)"|\'([^\']+)\'')
+
+SLOT_PROMPTS: dict[tuple[str, str], str] = {
+    ("reminder_create", "message"): "Apa isi pengingat yang ingin dibuat?",
+    ("reminder_create", "due_at"): "Kapan pengingat ini harus berbunyi? (contoh: besok jam 3 sore, 20 menit lagi)",
+    ("note_create", "text"): "Apa isi catatan yang ingin disimpan?",
+    ("note_append", "text"): "Teks apa yang ingin ditambahkan ke catatan?",
+    ("note_search", "query"): "Kata kunci catatan apa yang ingin dicari?",
+    ("note_delete", "query"): "Catatan mana yang ingin dihapus?",
+    ("vault_search", "query"): "Nama atau kata kunci file apa yang ingin dicari?",
+    ("docx_generate", "text"): "Judul atau isi dokumen Word apa yang ingin dibuat?",
+    ("autotype", "text"): "Teks apa yang ingin diketikkan secara otomatis?",
+    ("web_status", "url"): "URL website mana yang ingin dicek statusnya?",
+    ("web_fetch", "url"): "URL halaman web mana yang ingin diambil kontennya?",
+    ("web_search", "query"): "Apa yang ingin dicari di web?",
+    ("gcal_create", "summary"): "Apa judul acara Google Calendar yang ingin dijadwalkan?",
+    ("gcal_create", "due_at"): "Kapan jadwal acara Google Calendar tersebut?",
+    ("gdocs_create", "text"): "Judul atau isi Google Docs apa yang ingin dibuat?",
+    ("spotify_play", "query"): "Lagu atau playlist apa yang ingin diputar di Spotify?",
+    ("youtube_search", "query"): "Video apa yang ingin dicari di YouTube?",
+    ("knowledge_ask", "query"): "Apa pertanyaan yang ingin ditanyakan ke Second Brain?",
+    ("select_card", "ordinal"): "Kartu nomor berapa yang ingin dibuka?",
+    ("pin_card", "ordinal"): "Kartu nomor berapa yang ingin di-pin?",
+    ("dev_run_script", "path"): "Path skrip apa yang ingin dijalankan?",
+}
+
+GENERIC_SLOT_PROMPTS: dict[str, str] = {
+    "text": "Teks atau isi perintahnya apa?",
+    "message": "Pesannya apa?",
+    "query": "Kata kunci pencariannya apa?",
+    "due_at": "Kapan waktunya?",
+    "url": "URL-nya apa?",
+    "summary": "Judul acaranya apa?",
+    "ordinal": "Nomor berapa yang dipilih?",
+}
+
+
+def format_utc_iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class SlotExtractor:
+    """Deterministic bilingual ID/EN slot extractor and missing-slot validator."""
+
+    def __init__(self, required_slots_map: dict[str, list[str]] | None = None) -> None:
+        self.required_slots_map: dict[str, list[str]] = required_slots_map or {}
+
+    def extract_time(
+        self, text: str, now_utc: datetime | None = None
+    ) -> tuple[str | None, str | None, str]:
+        """Parse natural ID/EN time expressions -> (due_at_iso, recurrence_rule, text_without_time)."""
+        ref = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        lower = text.lower()
+        recurrence: str | None = None
+        due_dt: datetime | None = None
+        matched_spans: list[tuple[int, int]] = []
+
+        # 1. Recurring interval: "setiap 30 menit" / "every 15 minutes" / "tiap 2 jam"
+        m_int = re.search(
+            r"\b(?:setiap|tiap|every)\s+(\d+)\s+(detik|second|seconds|menit|minute|minutes|jam|hour|hours)\b",
+            lower,
+        )
+        if m_int:
+            val = max(1, int(m_int.group(1)))
+            unit = m_int.group(2)
+            if unit.startswith(("detik", "sec")):
+                recurrence = f"INTERVAL:{val}s"
+                due_dt = ref + timedelta(seconds=val)
+            elif unit.startswith(("menit", "min")):
+                recurrence = f"INTERVAL:{val}m"
+                due_dt = ref + timedelta(minutes=val)
+            else:
+                recurrence = f"INTERVAL:{val}h"
+                due_dt = ref + timedelta(hours=val)
+            matched_spans.append(m_int.span())
+
+        # 2. Relative offset: "20 menit lagi", "2 jam lagi", "in 15 minutes", "in 2 hours"
+        if due_dt is None:
+            m_rel_id = re.search(
+                r"\b(\d+)\s+(detik|menit|jam|hari)\s+lagi\b",
+                lower,
+            )
+            m_rel_en = re.search(
+                r"\bin\s+(\d+)\s+(seconds?|minutes?|mins?|hours?|hrs?|days?)\b",
+                lower,
+            )
+            m_rel = m_rel_id or m_rel_en
+            if m_rel:
+                val = int(m_rel.group(1))
+                unit = m_rel.group(2)
+                if unit.startswith(("detik", "sec")):
+                    due_dt = ref + timedelta(seconds=val)
+                elif unit.startswith(("menit", "min")):
+                    due_dt = ref + timedelta(minutes=val)
+                elif unit.startswith(("jam", "hour", "hr")):
+                    due_dt = ref + timedelta(hours=val)
+                else:
+                    due_dt = ref + timedelta(days=val)
+                matched_spans.append(m_rel.span())
+
+        # 3. Recurring daily / weekly
+        if recurrence is None:
+            m_daily = re.search(r"\b(?:setiap\s+hari|tiap\s+hari|every\s*day|daily)\b", lower)
+            if m_daily:
+                recurrence = "DAILY"
+                matched_spans.append(m_daily.span())
+            else:
+                day_alts = "|".join(re.escape(k) for k in WEEKDAY_MAP)
+                m_weekly = re.search(rf"\b(?:setiap|tiap|every)\s+(?:hari\s+)?({day_alts})\b", lower)
+                if m_weekly:
+                    target_wd, code = WEEKDAY_MAP[m_weekly.group(1)]
+                    recurrence = f"WEEKLY:{code}"
+                    matched_spans.append(m_weekly.span())
+                    days_ahead = (target_wd - ref.weekday()) % 7
+                    if days_ahead == 0:
+                        days_ahead = 7
+                    due_dt = ref + timedelta(days=days_ahead)
+
+        # 4. Day anchor ("hari ini", "today", "besok", "tomorrow", "lusa") + explicit time ("jam 3 sore", "at 5pm", "jam 09:30")
+        if due_dt is None or recurrence is not None:
+            base_date = due_dt.date() if due_dt is not None else ref.date()
+            day_matched = False
+
+            m_day = re.search(r"\b(hari\s+ini|today|besok|tomorrow|lusa)\b", lower)
+            if m_day:
+                kw = re.sub(r"\s+", " ", m_day.group(1))
+                if kw == "lusa":
+                    base_date = ref.date() + timedelta(days=2)
+                elif kw in ("besok", "tomorrow"):
+                    base_date = ref.date() + timedelta(days=1)
+                else:
+                    base_date = ref.date()
+                day_matched = True
+                matched_spans.append(m_day.span())
+
+            m_time_id = re.search(
+                r"\b(?:jam|pukul)\s+(\d{1,2})(?:[:.](\d{2}))?\s*(pagi|siang|sore|malam|am|pm)?\b",
+                lower,
+            )
+            m_time_en = re.search(
+                r"\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\bat\s+(\d{1,2}):(\d{2})\b",
+                lower,
+            )
+
+            hour: int | None = None
+            minute: int = 0
+            if m_time_id:
+                hour = int(m_time_id.group(1))
+                minute = int(m_time_id.group(2) or 0)
+                meridiem = m_time_id.group(3)
+                if meridiem in ("sore", "malam", "pm") and 1 <= hour < 12:
+                    hour += 12
+                elif meridiem == "siang" and 1 <= hour <= 4:
+                    hour += 12
+                elif meridiem in ("pagi", "am") and hour == 12:
+                    hour = 0
+                matched_spans.append(m_time_id.span())
+            elif m_time_en:
+                if m_time_en.group(1) is not None:
+                    hour = int(m_time_en.group(1))
+                    minute = int(m_time_en.group(2) or 0)
+                    mer = m_time_en.group(3)
+                    if mer == "pm" and hour < 12:
+                        hour += 12
+                    elif mer == "am" and hour == 12:
+                        hour = 0
+                else:
+                    hour = int(m_time_en.group(4))
+                    minute = int(m_time_en.group(5))
+                matched_spans.append(m_time_en.span())
+            elif day_matched:
+                # Day part fallback ("besok pagi", "besok sore")
+                m_part = re.search(r"\b(pagi|siang|sore|malam|morning|afternoon|evening|night)\b", lower)
+                if m_part:
+                    part = m_part.group(1)
+                    hour = {"pagi": 8, "morning": 8, "siang": 12, "afternoon": 15, "sore": 16, "evening": 18, "malam": 20, "night": 20}[part]
+                    matched_spans.append(m_part.span())
+                else:
+                    hour = 9
+
+            if hour is not None and 0 <= hour <= 23 and 0 <= minute <= 59:
+                candidate = datetime(
+                    base_date.year,
+                    base_date.month,
+                    base_date.day,
+                    hour,
+                    minute,
+                    0,
+                    tzinfo=timezone.utc,
+                )
+                if not day_matched and recurrence is None and candidate <= ref:
+                    candidate += timedelta(days=1)
+                due_dt = candidate
+            elif day_matched and due_dt is None:
+                due_dt = datetime(base_date.year, base_date.month, base_date.day, 9, 0, 0, tzinfo=timezone.utc)
+
+        if due_dt is None and recurrence == "DAILY":
+            due_dt = ref + timedelta(days=1)
+
+        cleaned = text
+        if matched_spans:
+            merged = sorted(matched_spans)
+            parts: list[str] = []
+            cursor = 0
+            for s, e in merged:
+                if s > cursor:
+                    parts.append(text[cursor:s])
+                cursor = max(cursor, e)
+            if cursor < len(text):
+                parts.append(text[cursor:])
+            cleaned = re.sub(r"\s+", " ", " ".join(parts)).strip(" ,.-")
+
+        return (format_utc_iso(due_dt) if due_dt is not None else None), recurrence, cleaned
+
+    def extract_slots(
+        self,
+        text: str,
+        intent: str | None = None,
+        now_utc: datetime | None = None,
+    ) -> dict[str, Any]:
+        slots: dict[str, Any] = {}
+        raw = text.strip()
+        if not raw:
+            return slots
+
+        # Hashtags
+        tags = TAG_RE.findall(raw)
+        if tags:
+            slots["tags"] = [t.lower() for t in tags]
+
+        # URLs
+        urls = URL_RE.findall(raw)
+        if urls:
+            url = urls[0]
+            if not url.lower().startswith(("http://", "https://")):
+                url = f"https://{url}"
+            slots["url"] = url
+
+        # File paths
+        paths = PATH_RE.findall(raw)
+        if paths:
+            # Exclude bare domain names already matched as URL
+            url_raw = urls[0] if urls else ""
+            filtered = [p for p in paths if p != url_raw]
+            if filtered:
+                slots["path"] = filtered[0]
+
+        # Quoted payload
+        q_match = QUOTED_RE.search(raw)
+        quoted_val: str | None = None
+        if q_match:
+            quoted_val = (q_match.group(1) or q_match.group(2) or "").strip()
+
+        # Ordinals
+        m_ord = re.search(
+            r"\b(?:nomor|no\.?|number|yang|ke|pilihan|kartu|option|card)?\s*("
+            + "|".join(re.escape(k) for k in ORDINAL_MAP)
+            + r")\b",
+            raw.lower(),
+        )
+        if m_ord:
+            # Avoid grabbing time numbers for reminder_create/focus_start unless intent uses ordinal
+            if intent in (None, "select_card", "pin_card", "clipboard_pin"):
+                slots["ordinal"] = ORDINAL_MAP[m_ord.group(1)]
+
+        # Numbers (e.g. volume, minutes, snooze)
+        m_num = re.search(r"\b(\d+)\b", raw)
+        if m_num:
+            slots["number"] = int(m_num.group(1))
+
+        # App alias
+        lower = raw.lower()
+        for alias, target in sorted(APP_ALIASES.items(), key=lambda kv: -len(kv[0])):
+            if re.search(rf"\b{re.escape(alias)}\b", lower):
+                slots["app"] = target
+                break
+
+        # Natural time/date
+        due_at, recurrence, text_no_time = self.extract_time(raw, now_utc=now_utc)
+        if due_at:
+            slots["due_at"] = due_at
+        if recurrence:
+            slots["recurrence_rule"] = recurrence
+
+        # Payload text extraction tailored by intent
+        payload = quoted_val if quoted_val is not None else self._extract_payload(text_no_time, intent)
+        if payload:
+            slots["text"] = payload
+            if intent == "reminder_create":
+                slots["message"] = payload
+            elif intent == "gcal_create":
+                slots["summary"] = payload
+            elif intent in ("note_search", "note_delete", "vault_search", "web_search", "youtube_search", "spotify_play", "knowledge_ask", "knowledge_search"):
+                slots["query"] = payload
+
+        return slots
+
+    def _extract_payload(self, text: str, intent: str | None) -> str:
+        cleaned = TAG_RE.sub("", text).strip()
+        if urls := URL_RE.findall(cleaned):
+            for u in urls:
+                cleaned = cleaned.replace(u, "")
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+        prefixes = [
+            r"^(?:tolong\s+|please\s+)?(?:jarvis\s+)?(?:ingatkan|ingetin)(?:\s+(?:aku|saya|gue|me))?(?:\s+(?:untuk|to))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:remind\s+me)(?:\s+(?:to|about))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:pasang|buat|bikin|set|create)\s+(?:pengingat|reminder|alarm)(?:\s+(?:untuk|to|about))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:tambahkan|tambahin|tambah|append|add)\s+(?:baris\s+)?(?:ke|to)\s+(?:catatan|note)(?:\s+(?:tadi|barusan|ini|itu))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:catat|buat\s+catatan|bikin\s+note|tulis(?:kan)?\s+catatan|simpan\s+catatan|create\s+a?\s*note|take\s+a?\s*note|new\s+note|save\s+note|write\s+down(?:\s+this\s+note)?)(?:\s+(?:tentang|about|baru))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:cari\s+catatan|search\s+notes?|find\s+note|hapus\s+catatan|delete\s+note)(?:\s+(?:tentang|about))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:cari\s+file|search\s+(?:vault\s+)?files?|find\s+file)(?:\s+(?:tentang|for|about))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:cari\s+di\s+(?:google|web)|search\s+(?:the\s+)?web|web\s+search|google\s+search|carikan(?:\s+artikel)?|searching)(?:\s+(?:tentang|mengenai|for|about))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:cari\s+(?:video\s+)?(?:di\s+)?youtube|youtube\s+search|search\s+youtube|find\s+youtube\s+video)(?:\s+(?:tentang|about|for))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:putar(?:kan)?|mainkan|stel|play)(?:\s+(?:lagu|musik|song|music|playlist))?(?:\s+(?:di\s+spotify|on\s+spotify))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:ketikkan|ketik(?:\s+otomatis)?|autotype|auto\s+type|type(?:\s+this)?(?:\s+out)?)(?:\s+(?:teks\s+ini|teks\s+berikut|ini))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:buat|bikin|create|generate)\s+(?:dokumen\s+word|file\s+docx|word\s+document|docx(?:\s+report)?|google\s+docs?(?:\s+baru)?|gdocs?)(?:\s+(?:berjudul|tentang|titled))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:jadwalkan|schedule|create\s+(?:google\s+)?calendar\s+(?:event|meeting)|buat\s+acara\s+(?:di\s+)?kalender)(?:\s+(?:tentang|for|about))?(?:\s+|$)",
+            r"^(?:tolong\s+|please\s+)?(?:tanya\s+(?:second\s+brain|knowledge\s+base)|ask\s+(?:my\s+)?(?:knowledge\s+base|second\s+brain))(?:\s+(?:tentang|about))?(?:\s+|$)",
+        ]
+        prev = cleaned
+        for pat in prefixes:
+            cand = re.sub(pat, "", cleaned, flags=re.IGNORECASE).strip(" :,-")
+            if cand != cleaned:
+                cleaned = cand
+                break
+
+        # Also strip trailing "di spotify" / "di youtube"
+        cleaned = re.sub(r"\s+(?:di|on)\s+(?:spotify|youtube)\s*$", "", cleaned, flags=re.IGNORECASE).strip()
+
+        # If stripping removed everything (e.g. bare "buat catatan"), payload is empty -> triggers missing slot!
+        if not cleaned or cleaned.lower() in ("catatan", "note", "notes", "pengingat", "reminder", "teks", "text", "lagu", "music", "video", "ini", "itu", "tadi", "barusan", "yang tadi", "terakhir"):
+            # Keep anaphoric tokens if intent is note_append or autotype so context resolver can fill them, otherwise empty
+            if prev.lower() in ("ini", "itu") or (intent in ("autotype", "note_append") and cleaned.lower() in ("ini", "itu", "tadi", "barusan", "yang tadi")):
+                return cleaned
+            return ""
+        return cleaned
+
+    def validate_slots(
+        self,
+        intent: str,
+        slots: dict[str, Any],
+        required_slots: list[str] | None = None,
+    ) -> tuple[list[str], str | None]:
+        req = required_slots if required_slots is not None else self.required_slots_map.get(intent, [])
+        missing: list[str] = []
+        for slot_name in req:
+            val = slots.get(slot_name)
+            if val is None or (isinstance(val, str) and not val.strip()):
+                missing.append(slot_name)
+
+        if not missing:
+            return [], None
+
+        first = missing[0]
+        prompt = SLOT_PROMPTS.get((intent, first)) or GENERIC_SLOT_PROMPTS.get(
+            first, f"Mohon lengkapi nilai untuk '{first}'."
+        )
+        return missing, prompt

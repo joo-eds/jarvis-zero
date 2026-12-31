@@ -1,0 +1,825 @@
+{
+  "version": "2.0.0",
+  "intents": [
+    {
+      "intent": "dismiss",
+      "label": "Tutup / Dismiss HUD",
+      "example_command": "tutup jarvis",
+      "required_slots": [],
+      "examples": [
+        "tutup",
+        "tutup jarvis",
+        "tidur",
+        "selesai",
+        "diam",
+        "sembunyikan hud",
+        "dismiss",
+        "close jarvis",
+        "go to sleep",
+        "hide window",
+        "stop listening",
+        "cukup jarvis"
+      ]
+    },
+    {
+      "intent": "undo",
+      "label": "Undo Aksi Terakhir",
+      "example_command": "batalin tadi",
+      "required_slots": [],
+      "examples": [
+        "undo",
+        "batalin tadi",
+        "batalkan aksi terakhir",
+        "kembalikan yang tadi",
+        "urungkan",
+        "undo last action",
+        "revert last command",
+        "cancel what i just did",
+        "batalkan barusan",
+        "balikin tadi"
+      ]
+    },
+    {
+      "intent": "select_card",
+      "label": "Pilih Kartu Nomor N",
+      "example_command": "pilih nomor 1",
+      "required_slots": ["ordinal"],
+      "examples": [
+        "pilih nomor 1",
+        "buka nomor 2",
+        "pilih yang pertama",
+        "buka hasil ketiga",
+        "nomor satu",
+        "select card 1",
+        "open number 2",
+        "pick option three",
+        "choose the second one",
+        "pilih kartu nomor 3"
+      ]
+    },
+    {
+      "intent": "pin_card",
+      "label": "Pin Kartu Nomor N",
+      "example_command": "pin nomor 1",
+      "required_slots": ["ordinal"],
+      "examples": [
+        "pin nomor 1",
+        "sematkan kartu nomor 2",
+        "tempel kartu pertama",
+        "jadikan sticky nomor 1",
+        "pin card 1",
+        "sticky note number 2",
+        "pin the first card",
+        "sematkan hasil ini",
+        "pin nomor tiga",
+        "attach card 2"
+      ]
+    },
+    {
+      "intent": "note_create",
+      "label": "Buat Catatan Baru",
+      "example_command": "catat ide fitur baru #ide",
+      "required_slots": ["text"],
+      "examples": [
+        "catat ide fitur baru",
+        "buat catatan rapat senin",
+        "tulis catatan belanja telur",
+        "simpan catatan penting",
+        "bikin note baru",
+        "create a note",
+        "take a note buy coffee",
+        "write down this note",
+        "save note about project deadline",
+        "new note project architecture",
+        "catat ini ke notes",
+        "tuliskan catatan harian"
+      ]
+    },
+    {
+      "intent": "note_append",
+      "label": "Tambah ke Catatan",
+      "example_command": "tambahkan ke catatan rapat",
+      "required_slots": ["text"],
+      "examples": [
+        "tambahkan ke catatan tadi",
+        "tambah baris ke note rapat",
+        "lanjutkan catatan barusan",
+        "sisipkan ke catatan",
+        "append to note",
+        "add to the last note",
+        "append to meeting notes",
+        "update catatan dengan poin baru",
+        "tambahin ke catatan ini",
+        "extend note with summary"
+      ]
+    },
+    {
+      "intent": "note_search",
+      "label": "Cari Catatan",
+      "example_command": "cari catatan tentang skripsi",
+      "required_slots": ["query"],
+      "examples": [
+        "cari catatan",
+        "cari catatan tentang anggaran",
+        "buka catatan rapat kemarin",
+        "temukan note python",
+        "lihat daftar catatan",
+        "search notes",
+        "find note about budget",
+        "look up my notes on architecture",
+        "show notes tagged work",
+        "cari note lama"
+      ]
+    },
+    {
+      "intent": "note_delete",
+      "label": "Hapus Catatan",
+      "example_command": "hapus catatan lama",
+      "required_slots": ["query"],
+      "examples": [
+        "hapus catatan",
+        "hapus catatan tadi",
+        "buang note ini",
+        "delete note",
+        "remove the last note",
+        "delete note meeting",
+        "hapus note tentang draft",
+        "pindahkan catatan ke sampah",
+        "trash this note",
+        "buang catatan barusan"
+      ]
+    },
+    {
+      "intent": "reminder_create",
+      "label": "Buat Pengingat",
+      "example_command": "ingatkan aku meeting besok jam 3 sore",
+      "required_slots": ["message", "due_at"],
+      "examples": [
+        "ingatkan aku meeting besok jam 3 sore",
+        "pasang pengingat 20 menit lagi",
+        "buat alarm minum obat setiap hari jam 8",
+        "remind me to call mom tomorrow at 5pm",
+        "set a reminder in 15 minutes",
+        "remind me every monday at 8am",
+        "ingetin aku bayar listrik lusa jam 9",
+        "set reminder standup meeting",
+        "ingatkan saya cek oven 10 menit lagi",
+        "create reminder submit report"
+      ]
+    },
+    {
+      "intent": "reminder_list",
+      "label": "Lihat Daftar Pengingat",
+      "example_command": "lihat semua pengingat",
+      "required_slots": [],
+      "examples": [
+        "lihat pengingat",
+        "daftar reminder saya",
+        "ada pengingat apa hari ini",
+        "cek jadwal pengingat",
+        "list reminders",
+        "show my reminders",
+        "what reminders do i have",
+        "tampilkan semua alarm pengingat",
+        "cek reminder aktif",
+        "upcoming reminders"
+      ]
+    },
+    {
+      "intent": "reminder_snooze",
+      "label": "Tunda (Snooze) Pengingat",
+      "example_command": "tunda pengingat 15 menit",
+      "required_slots": [],
+      "examples": [
+        "snooze pengingat",
+        "tunda reminder 15 menit",
+        "nanti lagi 5 menit",
+        "undurkan pengingat satu jam",
+        "snooze reminder for 15 minutes",
+        "delay alert 5 minutes",
+        "snooze for an hour",
+        "tunda alarm barusan",
+        "remind me again later",
+        "geser pengingat 10 menit"
+      ]
+    },
+    {
+      "intent": "clipboard_list",
+      "label": "Riwayat Clipboard",
+      "example_command": "buka riwayat clipboard",
+      "required_slots": [],
+      "examples": [
+        "riwayat clipboard",
+        "buka clipboard",
+        "lihat apa yang baru dicopy",
+        "cari di clipboard",
+        "show clipboard history",
+        "open clipboard vault",
+        "list recent copied items",
+        "cek salinan terakhir",
+        "apa yang barusan aku copy",
+        "search clipboard"
+      ]
+    },
+    {
+      "intent": "clipboard_pin",
+      "label": "Pin Item Clipboard",
+      "example_command": "pin clipboard nomor 1",
+      "required_slots": [],
+      "examples": [
+        "pin clipboard ini",
+        "sematkan salinan nomor 1",
+        "pin item clipboard barusan",
+        "simpan permanen clipboard tadi",
+        "pin clipboard item",
+        "pin last copied text",
+        "keep this clipboard entry",
+        "lock clipboard number 2",
+        "kunci clipboard barusan",
+        "pin yang barusan dicopy"
+      ]
+    },
+    {
+      "intent": "screenshot_full",
+      "label": "Screenshot Layar Penuh",
+      "example_command": "screenshot layar penuh",
+      "required_slots": [],
+      "examples": [
+        "screenshot",
+        "ambil screenshot",
+        "screenshot layar penuh",
+        "tangkap layar",
+        "foto layar sekarang",
+        "take a screenshot",
+        "capture full screen",
+        "screen capture",
+        "ss layar",
+        "jepret layar"
+      ]
+    },
+    {
+      "intent": "screenshot_region",
+      "label": "Screenshot Area Pilihan",
+      "example_command": "screenshot area tertentu",
+      "required_slots": [],
+      "examples": [
+        "screenshot area",
+        "screenshot sebagian layar",
+        "tangkap area tertentu",
+        "pilih area screenshot",
+        "snipping screen region",
+        "capture screen region",
+        "region screenshot",
+        "crop screenshot",
+        "ss area",
+        "ambil screenshot kotak pilihan"
+      ]
+    },
+    {
+      "intent": "vault_search",
+      "label": "Cari File di Vault & PC",
+      "example_command": "cari file proposal pdf",
+      "required_slots": ["query"],
+      "examples": [
+        "cari file proposal",
+        "temukan dokumen di downloads",
+        "buka vault file",
+        "cari berkas laporan keuangan",
+        "search vault files",
+        "find file invoice pdf",
+        "locate document in desktop",
+        "search my files for contract",
+        "cari file csv di folder",
+        "cek file di vault"
+      ]
+    },
+    {
+      "intent": "ask_file",
+      "label": "Analisis & Tanya Isi File",
+      "example_command": "ringkas isi file ini",
+      "required_slots": [],
+      "examples": [
+        "analisis file ini",
+        "ringkas isi dokumen tadi",
+        "cari kata kunci di file pdf",
+        "tanya isi file",
+        "apa isi file barusan",
+        "summarize this file",
+        "inspect file contents",
+        "extract keywords from document",
+        "ask file about revenue",
+        "baca detail berkas ini"
+      ]
+    },
+    {
+      "intent": "docx_generate",
+      "label": "Buat Dokumen Word (.docx)",
+      "example_command": "buat dokumen word laporan rapat",
+      "required_slots": ["text"],
+      "examples": [
+        "buat dokumen word",
+        "bikin file docx catatan rapat",
+        "generate laporan word",
+        "buat surat resmi docx",
+        "export tabel ke word",
+        "create word document",
+        "generate docx report",
+        "make meeting minutes docx",
+        "bikin dokumen surat izin",
+        "tulis laporan ke format docx"
+      ]
+    },
+    {
+      "intent": "autotype",
+      "label": "Auto-Type ke Jendela Aktif",
+      "example_command": "ketikkan teks ini",
+      "required_slots": ["text"],
+      "examples": [
+        "ketikkan ini",
+        "auto type ke jendela sebelumnya",
+        "tolong ketik salam pembuka",
+        "ketik hasil barusan",
+        "type this out",
+        "autotype into active window",
+        "type the last note",
+        "ketik otomatis teks berikut",
+        "isikan teks ini",
+        "tuliskan langsung ke layar"
+      ]
+    },
+    {
+      "intent": "ocr_screen",
+      "label": "OCR Baca Teks Layar",
+      "example_command": "baca teks di layar",
+      "required_slots": [],
+      "examples": [
+        "baca layar",
+        "baca teks di layar",
+        "ocr layar sekarang",
+        "salin tulisan dari gambar ini",
+        "ekstrak teks dari screenshot barusan",
+        "read screen text",
+        "run ocr on screen",
+        "extract text from screen",
+        "ocr this region",
+        "ambil teks di monitor"
+      ]
+    },
+    {
+      "intent": "qr_scan",
+      "label": "Scan / Buat QR Code",
+      "example_command": "scan qr code di layar",
+      "required_slots": [],
+      "examples": [
+        "scan qr",
+        "scan qr code di layar",
+        "baca barcode ini",
+        "cek tautan qr code",
+        "buat qr code untuk link ini",
+        "scan qr code",
+        "read qr from screen",
+        "decode barcode",
+        "generate qr code",
+        "pindai kode qr"
+      ]
+    },
+    {
+      "intent": "web_status",
+      "label": "Cek Status & SSL Website",
+      "example_command": "cek status website example.com",
+      "required_slots": ["url"],
+      "examples": [
+        "cek status website",
+        "apakah situs ini down",
+        "cek ssl dan latency web",
+        "ping website github.com",
+        "check website status",
+        "is example.com up",
+        "check ssl certificate expiry",
+        "cek respon server api",
+        "periksa status domain",
+        "check http status"
+      ]
+    },
+    {
+      "intent": "web_monitor",
+      "label": "Monitor Website Berkala",
+      "example_command": "pantau website api.example.com",
+      "required_slots": [],
+      "examples": [
+        "monitor website ini",
+        "tambahkan monitor uptime web",
+        "lihat daftar web monitor",
+        "pantau situs tiap 5 menit",
+        "add website monitor",
+        "list web monitors",
+        "watch this site for downtime",
+        "hapus monitor website",
+        "cek semua situs terpantau",
+        "setup uptime monitoring"
+      ]
+    },
+    {
+      "intent": "web_fetch",
+      "label": "Ambil Konten & Tabel Halaman Web",
+      "example_command": "ambil isi artikel dari url ini",
+      "required_slots": ["url"],
+      "examples": [
+        "ambil isi halaman web",
+        "ekstrak artikel dari url",
+        "scrape tabel dari website ini",
+        "simpan halaman web ke markdown",
+        "fetch webpage content",
+        "extract article text from url",
+        "download web table as csv",
+        "baca isi tautan ini",
+        "ambil teks web",
+        "export webpage to vault"
+      ]
+    },
+    {
+      "intent": "web_search",
+      "label": "Pencarian Web",
+      "example_command": "cari di web tentang tauri v2",
+      "required_slots": ["query"],
+      "examples": [
+        "cari di google",
+        "cari di web tentang rust tauri",
+        "searching informasi cuaca jakarta",
+        "carikan artikel mengenai python",
+        "search the web for",
+        "web search sqlite fts5",
+        "look up online",
+        "google search fastapi websocket",
+        "cari berita teknologi terbaru",
+        "browsing info tentang"
+      ]
+    },
+    {
+      "intent": "gcal_list",
+      "label": "Lihat Jadwal Google Calendar",
+      "example_command": "lihat jadwal kalender hari ini",
+      "required_slots": [],
+      "examples": [
+        "cek kalender",
+        "jadwal google calendar hari ini",
+        "agenda rapat besok apa saja",
+        "lihat event kalender",
+        "check my calendar",
+        "list google calendar events",
+        "what is on my schedule today",
+        "show upcoming meetings",
+        "agenda minggu ini",
+        "baca jadwal gcal"
+      ]
+    },
+    {
+      "intent": "gcal_create",
+      "label": "Buat Acara Google Calendar",
+      "example_command": "jadwalkan rapat besok jam 10 pagi",
+      "required_slots": ["summary", "due_at"],
+      "examples": [
+        "buat acara di kalender",
+        "jadwalkan meeting besok jam 2 siang",
+        "tambah event ke google calendar",
+        "schedule calendar event tomorrow at 10am",
+        "create google calendar meeting",
+        "book meeting on gcal",
+        "masukkan jadwal presentasi ke kalender",
+        "add appointment to calendar",
+        "bikin jadwal kalender baru",
+        "update acara kalender"
+      ]
+    },
+    {
+      "intent": "gdocs_read",
+      "label": "Baca Google Docs",
+      "example_command": "baca google docs proposal",
+      "required_slots": [],
+      "examples": [
+        "baca google docs",
+        "cari dokumen di google drive",
+        "buka gdocs laporan",
+        "read google doc",
+        "search google docs",
+        "open my doc from drive",
+        "lihat isi google docs tadi",
+        "fetch google document",
+        "cari file di gdocs",
+        "tampilkan google doc"
+      ]
+    },
+    {
+      "intent": "gdocs_create",
+      "label": "Buat / Tambah Google Docs",
+      "example_command": "buat google docs baru berjudul notulen",
+      "required_slots": ["text"],
+      "examples": [
+        "buat google docs baru",
+        "tambahkan paragraf ke google docs",
+        "simpan ke google doc",
+        "create a google doc",
+        "append text to google doc",
+        "write new google document",
+        "bikin gdocs catatan proyek",
+        "tulis ke google docs",
+        "tambah isi ke gdocs",
+        "make new gdoc"
+      ]
+    },
+    {
+      "intent": "spotify_play",
+      "label": "Putar Musik Spotify",
+      "example_command": "putar lagu lofi di spotify",
+      "required_slots": ["query"],
+      "examples": [
+        "putar lagu di spotify",
+        "mainkan musik jazz di spotify",
+        "stel lagu lofi",
+        "play spotify",
+        "play song bohemian rhapsody on spotify",
+        "play focus playlist on spotify",
+        "putarkan musik favorit",
+        "nyalakan spotify lagu santai",
+        "cari dan putar lagu di spotify",
+        "play music"
+      ]
+    },
+    {
+      "intent": "spotify_control",
+      "label": "Kontrol Pemutaran Spotify",
+      "example_command": "jeda lagu spotify",
+      "required_slots": [],
+      "examples": [
+        "pause spotify",
+        "jeda musik",
+        "lagu berikutnya",
+        "next track spotify",
+        "lagu sebelumnya",
+        "previous song",
+        "lagi main lagu apa di spotify",
+        "now playing spotify",
+        "atur volume spotify",
+        "stop lagu spotify"
+      ]
+    },
+    {
+      "intent": "youtube_search",
+      "label": "Cari Video YouTube",
+      "example_command": "cari video tutorial python di youtube",
+      "required_slots": ["query"],
+      "examples": [
+        "cari di youtube",
+        "cari video tutorial rust di youtube",
+        "putar youtube musik ambient",
+        "search youtube",
+        "find youtube video about dsp",
+        "look up on youtube",
+        "carikan video review laptop",
+        "youtube search lofi beats",
+        "buka hasil youtube",
+        "tampilkan video youtube"
+      ]
+    },
+    {
+      "intent": "analytics_stats",
+      "label": "Statistik CSV / Teks / JSON / Diff / Hash",
+      "example_command": "hitung statistik file csv ini",
+      "required_slots": [],
+      "examples": [
+        "hitung statistik csv",
+        "analisis angka di excel ini",
+        "format dan validasi json",
+        "bandingkan dua teks ini",
+        "hitung hash sha256 file",
+        "calculate csv statistics",
+        "word count and text stats",
+        "pretty print json",
+        "diff two texts",
+        "compute file checksum"
+      ]
+    },
+    {
+      "intent": "win_control",
+      "label": "Kontrol Sistem Windows & Aplikasi",
+      "example_command": "naikkan volume windows jadi 50",
+      "required_slots": [],
+      "examples": [
+        "buka aplikasi chrome",
+        "jalankan vscode",
+        "naikkan volume",
+        "matikan suara mute",
+        "atur kecerahan layar",
+        "kunci layar windows",
+        "pasang timer 5 menit",
+        "matikan aplikasi yang hang",
+        "open notepad",
+        "set system volume to 40",
+        "lock workstation",
+        "check battery status",
+        "tidurkan laptop",
+        "sleep laptop",
+        "tidurkan komputer",
+        "mode tidur windows"
+      ]
+    },
+    {
+      "intent": "dev_run_script",
+      "label": "Jalankan Skrip Lokal",
+      "example_command": "run script scripts/verify.sh",
+      "required_slots": ["path"],
+      "examples": [
+        "run script scripts/verify.sh",
+        "jalankan skrip deploy.ps1",
+        "jalankan script backup.py",
+        "execute script tools/check.sh",
+        "run script build.ps1",
+        "jalankan skrip test.py",
+        "run local script",
+        "eksekusi skrip python",
+        "jalankan skrip build",
+        "execute local script"
+      ]
+    },
+    {
+      "intent": "macro_run",
+      "label": "Jalankan / Kelola Macro Rutinitas",
+      "example_command": "jalankan macro mode kerja",
+      "required_slots": [],
+      "examples": [
+        "jalankan macro",
+        "aktifkan mode kerja",
+        "buat macro baru",
+        "lihat daftar rutinitas macro",
+        "run macro morning routine",
+        "execute macro mode belajar",
+        "list my macros",
+        "create macro routine",
+        "panggil rutinitas pagi",
+        "trigger macro"
+      ]
+    },
+    {
+      "intent": "knowledge_ask",
+      "label": "Tanya Second Brain (Knowledge QA)",
+      "example_command": "tanya knowledge base tentang arsitektur sistem",
+      "required_slots": ["query"],
+      "examples": [
+        "tanya second brain",
+        "tanya knowledge base tentang",
+        "menurut catatan saya apa itu",
+        "jelaskan dari pengetahuan saya",
+        "ask my knowledge base",
+        "ask second brain about",
+        "what do my notes say about",
+        "answer from my vault docs",
+        "cari jawaban di basis pengetahuan",
+        "tanyakan ke otak kedua"
+      ]
+    },
+    {
+      "intent": "knowledge_search",
+      "label": "Cari & Indeks Knowledge Graph",
+      "example_command": "indeks ulang vault knowledge",
+      "required_slots": [],
+      "examples": [
+        "indeks ulang knowledge",
+        "cari di knowledge graph",
+        "lihat backlink catatan ini",
+        "deteksi file duplikat di vault",
+        "search knowledge base",
+        "reindex vault knowledge",
+        "show knowledge graph links",
+        "find duplicate files",
+        "cek statistik second brain",
+        "cari topik terkait di vault"
+      ]
+    },
+    {
+      "intent": "focus_start",
+      "label": "Mulai Focus Shield & Pomodoro",
+      "example_command": "mulai fokus pomodoro 25 menit",
+      "required_slots": [],
+      "examples": [
+        "mulai mode fokus",
+        "jalankan pomodoro 25 menit",
+        "aktifkan focus shield",
+        "hentikan sesi fokus",
+        "start focus mode",
+        "begin pomodoro session",
+        "pause focus timer",
+        "cek status pomodoro",
+        "mulai belajar fokus",
+        "istirahat sebentar pomodoro"
+      ]
+    },
+    {
+      "intent": "workspace_restore",
+      "label": "Simpan / Pulihkan Workspace",
+      "example_command": "buka workspace skripsi",
+      "required_slots": [],
+      "examples": [
+        "buka workspace skripsi",
+        "simpan snapshot workspace sekarang",
+        "pulihkan ruang kerja coding",
+        "lihat daftar workspace",
+        "restore workspace",
+        "capture current workspace",
+        "save workspace layout",
+        "list saved workspaces",
+        "kembalikan jendela workspace",
+        "muat workspace kerja"
+      ]
+    },
+    {
+      "intent": "dev_git_status",
+      "label": "Status & Log Git Repository",
+      "example_command": "cek git status repo ini",
+      "required_slots": [],
+      "examples": [
+        "cek git status",
+        "lihat git log terbaru",
+        "tampilkan git diff",
+        "status repository sekarang",
+        "check git status",
+        "show recent git commits",
+        "git diff summary",
+        "branch git aktif apa",
+        "periksa perubahan git",
+        "run git status"
+      ]
+    },
+    {
+      "intent": "dev_ports",
+      "label": "Cek Port Aktif & Proses Sistem",
+      "example_command": "cek port yang sedang listening",
+      "required_slots": [],
+      "examples": [
+        "cek port aktif",
+        "port mana yang sedang listening",
+        "lihat proses paling berat cpu",
+        "cek tail log terbaru",
+        "list open ports",
+        "check listening tcp ports",
+        "show top cpu processes",
+        "tail application log",
+        "port 8000 dipakai siapa",
+        "cek koneksi port lokal"
+      ]
+    },
+    {
+      "intent": "skill_run",
+      "label": "Jalankan Plugin Skill",
+      "example_command": "jalankan skill kalkulator cepat",
+      "required_slots": [],
+      "examples": [
+        "jalankan skill",
+        "pakai plugin password generator",
+        "hitung pakai quick calc",
+        "lihat daftar skill terpasang",
+        "run skill",
+        "execute plugin",
+        "generate strong password with skill",
+        "list installed skills",
+        "panggil ekstensi skill",
+        "aktifkan skill baru"
+      ]
+    },
+    {
+      "intent": "help",
+      "label": "Bantuan Perintah JARVIS",
+      "example_command": "bantuan perintah jarvis",
+      "required_slots": [],
+      "examples": [
+        "bantuan",
+        "tolong bantu",
+        "jarvis bisa apa saja",
+        "daftar perintah suara",
+        "help",
+        "what can you do",
+        "show available commands",
+        "panduan jarvis",
+        "cara pakai jarvis",
+        "list commands"
+      ]
+    },
+    {
+      "intent": "open_view",
+      "label": "Buka Halaman / Tab HUD",
+      "example_command": "buka pengaturan jarvis",
+      "required_slots": [],
+      "examples": [
+        "buka pengaturan",
+        "buka tab workers",
+        "buka kalibrasi tepuk tangan",
+        "pergi ke halaman knowledge",
+        "buka halaman automation",
+        "open settings",
+        "go to devtools view",
+        "show clap trainer",
+        "switch to command deck",
+        "tampilkan log pekerja"
+      ]
+    }
+  ]
+}
