@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import queue
@@ -16,6 +17,17 @@ from typing import Any, Callable
 import numpy as np
 
 from workers.common.rpc import log_stderr
+from workers.stt_parser.model_manager import get_memory_budget
+
+
+def _is_oom_error(exc: Exception) -> bool:
+    if isinstance(exc, MemoryError):
+        return True
+    msg = str(exc).lower()
+    return any(
+        needle in msg
+        for needle in ("bad allocation", "1455", "paging file", "out of memory", "not enough memory")
+    )
 
 INTERIM_INTERVAL_S = 0.8
 NO_SPEECH_DROP_THRESHOLD = 0.75
@@ -127,6 +139,8 @@ class OfflineTranscriber:
         self._loaded_evt = threading.Event()
         self._loading = False
         self._load_error: str | None = None
+        self.oom_fallback_needed: bool = False
+        self._failed_models: set[str] = set()
 
         if not defer_load:
             self._try_load_whisper()
@@ -145,12 +159,15 @@ class OfflineTranscriber:
     def load_error(self) -> str | None:
         return self._load_error
 
-    def _find_cached_model_dir(self, model_size: str) -> tuple[str, Path] | None:
+    def _find_all_cached_model_dirs(self, model_size: str) -> list[tuple[str, Path]]:
         if self.models_dir is None or not self.models_dir.exists():
-            return None
-        # Check requested size first, then gracefully pick any other installed faster-whisper model
-        ordered = [model_size] + [s for s in ("medium", "small", "base", "tiny") if s != model_size]
+            return []
+        ordered = [model_size] + [s for s in ("small", "base", "tiny", "medium") if s != model_size]
+        seen: set[str] = set()
+        found: list[tuple[str, Path]] = []
         for size in ordered:
+            if size in seen:
+                continue
             candidates = [
                 self.models_dir / f"faster-whisper-{size}",
                 self.models_dir / f"whisper-{size}",
@@ -158,77 +175,144 @@ class OfflineTranscriber:
             ]
             for cand in candidates:
                 if cand.exists() and (cand / "model.bin").exists():
-                    return size, cand
-        return None
+                    seen.add(size)
+                    found.append((size, cand))
+                    break
+        return found
+
+    def _find_cached_model_dir(self, model_size: str) -> tuple[str, Path] | None:
+        all_dirs = self._find_all_cached_model_dirs(model_size)
+        return all_dirs[0] if all_dirs else None
 
     def _try_load_whisper(self) -> bool:
         if os.environ.get("JARVIS_STT_HEADLESS") == "1":
             self._whisper_model = None
             self.loaded_model_size = None
             self.backend_name = "model_not_ready"
+            self.oom_fallback_needed = False
             self._loaded_evt.set()
             return False
 
-        found = self._find_cached_model_dir(self.model_size)
-        if found is None:
+        candidates = self._find_all_cached_model_dirs(self.model_size)
+        if not candidates:
             self._whisper_model = None
             self.loaded_model_size = None
             self.backend_name = "model_not_ready"
             self._load_error = None
+            self.oom_fallback_needed = False
             self._loaded_evt.set()
             return False
 
-        resolved_size, model_dir = found
+        budget = get_memory_budget()
+        avail_commit = budget.get("avail_commit_gb")
+        # If host commit is tight and a smaller model is already installed, prefer the smaller one first.
+        if (
+            self.model_size == "medium"
+            and avail_commit is not None
+            and avail_commit < 2.4
+            and any(sz in ("small", "base", "tiny") for sz, _ in candidates)
+        ):
+            smaller = [(sz, p) for sz, p in candidates if sz in ("small", "base", "tiny")]
+            larger = [(sz, p) for sz, p in candidates if sz not in ("small", "base", "tiny")]
+            candidates = smaller + larger
+
         with self._load_lock:
             self._loading = True
             self._load_error = None
+            self.oom_fallback_needed = False
             self._loaded_evt.clear()
+            last_error: str | None = None
+            hit_oom = False
             try:
                 from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
                 preferred_device = os.environ.get("JARVIS_WHISPER_DEVICE", "cpu").strip().lower() or "cpu"
-                cpu_threads = max(1, min(6, (os.cpu_count() or 4)))
-                model = None
-                used_backend = "faster_whisper_int8_cpu"
-
-                if preferred_device == "cuda":
+                for resolved_size, model_dir in candidates:
+                    gc.collect()
+                    cpu_threads = 1 if resolved_size == "medium" else max(1, min(4, (os.cpu_count() or 2)))
                     try:
-                        model = WhisperModel(
-                            str(model_dir),
-                            device="cuda",
-                            compute_type="int8_float16",
-                            local_files_only=True,
+                        model = None
+                        used_backend = "faster_whisper_int8"
+
+                        if preferred_device == "cuda":
+                            try:
+                                model = WhisperModel(
+                                    str(model_dir),
+                                    device="cuda",
+                                    compute_type="int8_float16",
+                                    local_files_only=True,
+                                )
+                                used_backend = "faster_whisper_cuda"
+                            except Exception as cuda_exc:  # noqa: BLE001
+                                log_stderr(f"CUDA unavailable ({cuda_exc}); falling back to CPU INT8", worker="stt_parser")
+
+                        if model is None:
+                            model = WhisperModel(
+                                str(model_dir),
+                                device="cpu",
+                                compute_type="int8",
+                                cpu_threads=cpu_threads,
+                                num_workers=1,
+                                local_files_only=True,
+                            )
+                            used_backend = "faster_whisper_int8"
+
+                        self._whisper_model = model
+                        self.loaded_model_size = resolved_size
+                        self.model_size = resolved_size
+                        self.backend_name = used_backend
+                        self._load_error = None
+                        self.oom_fallback_needed = False
+                        self._failed_models.discard(resolved_size)
+                        log_stderr(
+                            f"Loaded Faster-Whisper ({resolved_size}, {used_backend}, threads={cpu_threads}) from {model_dir}",
+                            worker="stt_parser",
                         )
-                        used_backend = "faster_whisper_cuda"
-                    except Exception as cuda_exc:  # noqa: BLE001
-                        log_stderr(f"CUDA unavailable ({cuda_exc}); falling back to CPU INT8", worker="stt_parser")
+                        return True
+                    except Exception as exc:  # noqa: BLE001
+                        is_oom = _is_oom_error(exc)
+                        last_error = str(exc)
+                        if is_oom:
+                            hit_oom = True
+                            self._failed_models.add(resolved_size)
+                            log_stderr(
+                                f"Faster-Whisper ({resolved_size}) OOM/PageFile error ({exc}); trying smaller model if installed",
+                                worker="stt_parser",
+                            )
+                            gc.collect()
+                            continue
+                        log_stderr(f"Faster-Whisper failed loading {model_dir}: {exc}", worker="stt_parser")
+                        continue
 
-                if model is None:
-                    model = WhisperModel(
-                        str(model_dir),
-                        device="cpu",
-                        compute_type="int8",
-                        cpu_threads=cpu_threads,
-                        local_files_only=True,
-                    )
-                    used_backend = "faster_whisper_int8"
-
-                self._whisper_model = model
-                self.loaded_model_size = resolved_size
-                self.model_size = resolved_size
-                self.backend_name = used_backend
-                self._load_error = None
-                log_stderr(
-                    f"Loaded Faster-Whisper ({resolved_size}, {used_backend}) from {model_dir}",
-                    worker="stt_parser",
-                )
-                return True
-            except Exception as exc:  # noqa: BLE001
-                log_stderr(f"Faster-Whisper failed loading {model_dir}: {exc}", worker="stt_parser")
                 self._whisper_model = None
                 self.loaded_model_size = None
                 self.backend_name = "model_load_error"
-                self._load_error = str(exc)
+                self.oom_fallback_needed = hit_oom
+                if hit_oom:
+                    avail_txt = f"{avail_commit:.1f} GB" if avail_commit is not None else "terbatas"
+                    req_model = candidates[0][0]
+                    self._load_error = (
+                        f"Memori bebas ({avail_txt}) tidak cukup untuk Whisper {req_model} (~2.6 GB). "
+                        "Gunakan Whisper base (145 MB) agar suara langsung aktif."
+                    )
+                else:
+                    self._load_error = last_error or "Gagal memuat model Whisper lokal."
+                return False
+            except Exception as exc:  # noqa: BLE001
+                is_oom = _is_oom_error(exc)
+                log_stderr(f"Faster-Whisper import/init failed: {exc}", worker="stt_parser")
+                self._whisper_model = None
+                self.loaded_model_size = None
+                self.backend_name = "model_load_error"
+                self.oom_fallback_needed = is_oom
+                if is_oom:
+                    avail_txt = f"{avail_commit:.1f} GB" if avail_commit is not None else "terbatas"
+                    self._load_error = (
+                        f"Memori bebas ({avail_txt}) tidak cukup untuk memuat Faster-Whisper. "
+                        "Gunakan Whisper base (145 MB) atau tutup aplikasi berat."
+                    )
+                else:
+                    self._load_error = str(exc)
                 return False
             finally:
                 self._loading = False
@@ -364,10 +448,10 @@ class OfflineTranscriber:
 
         if self._whisper_model is not None:
             try:
-                # Peak normalize quiet mic audio lightly so Whisper hears soft speech accurately
+                # Peak normalize quiet mic audio so Whisper hears soft laptop speech accurately
                 peak = float(np.max(np.abs(arr))) if arr.size else 0.0
-                if 0.005 < peak < 0.35:
-                    gain = min(4.0, 0.5 / peak)
+                if 0.0012 < peak < 0.35:
+                    gain = min(12.0, 0.45 / peak)
                     arr = np.clip(arr * gain, -1.0, 1.0).astype(np.float32)
 
                 segments, info = self._whisper_model.transcribe(
@@ -413,7 +497,7 @@ class OfflineTranscriber:
             )
 
         rms = float(np.sqrt(np.mean(arr * arr)))
-        if rms < 0.004:
+        if rms < 0.0015:
             return self._apply_no_speech_filter("", language_hint or "id", duration_s, 0.95, self.backend_name, is_interim)
 
         if self._load_error:

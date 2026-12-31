@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -10,11 +12,80 @@ from typing import Any, Callable
 
 from workers.common.rpc import log_stderr
 
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def get_memory_budget() -> dict[str, Any]:
+    """Return host physical & commit/pagefile memory budget + recommended Whisper model."""
+    avail_commit_gb: float | None = None
+    total_commit_gb: float | None = None
+    avail_phys_gb: float | None = None
+    total_phys_gb: float | None = None
+
+    if sys.platform == "win32":
+        try:
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                gb = float(1024**3)
+                avail_commit_gb = round(stat.ullAvailPageFile / gb, 2)
+                total_commit_gb = round(stat.ullTotalPageFile / gb, 2)
+                avail_phys_gb = round(stat.ullAvailPhys / gb, 2)
+                total_phys_gb = round(stat.ullTotalPhys / gb, 2)
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        try:
+            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+            vals: dict[str, int] = {}
+            for line in meminfo.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    vals[parts[0].rstrip(":")] = int(parts[1])
+            kb_to_gb = float(1024 * 1024)
+            if "MemAvailable" in vals:
+                avail_phys_gb = round(vals["MemAvailable"] / kb_to_gb, 2)
+                avail_commit_gb = avail_phys_gb
+            if "MemTotal" in vals:
+                total_phys_gb = round(vals["MemTotal"] / kb_to_gb, 2)
+                total_commit_gb = total_phys_gb
+        except Exception:  # noqa: BLE001
+            pass
+
+    if avail_commit_gb is None or avail_commit_gb >= 2.2:
+        recommended = "small"
+    elif avail_commit_gb >= 0.9:
+        recommended = "base"
+    else:
+        recommended = "tiny"
+
+    return {
+        "avail_commit_gb": avail_commit_gb,
+        "total_commit_gb": total_commit_gb,
+        "avail_phys_gb": avail_phys_gb,
+        "total_phys_gb": total_phys_gb,
+        "recommended_model": recommended,
+    }
+
+
 WHISPER_MODELS: dict[str, dict[str, Any]] = {
     "tiny": {
         "repo_id": "Systran/faster-whisper-tiny",
         "dir_name": "faster-whisper-tiny",
         "size_mb": 75,
+        "min_commit_gb": 0.25,
         "label": "Tiny (Cepat & Ringan · ~75 MB)",
         "recommended": False,
     },
@@ -22,6 +93,7 @@ WHISPER_MODELS: dict[str, dict[str, Any]] = {
         "repo_id": "Systran/faster-whisper-base",
         "dir_name": "faster-whisper-base",
         "size_mb": 145,
+        "min_commit_gb": 0.45,
         "label": "Base (Seimbang Cepat · ~145 MB)",
         "recommended": False,
     },
@@ -29,6 +101,7 @@ WHISPER_MODELS: dict[str, dict[str, Any]] = {
         "repo_id": "Systran/faster-whisper-small",
         "dir_name": "faster-whisper-small",
         "size_mb": 465,
+        "min_commit_gb": 0.95,
         "label": "Small (Rekomendasi ID/EN · ~465 MB)",
         "recommended": True,
     },
@@ -36,6 +109,7 @@ WHISPER_MODELS: dict[str, dict[str, Any]] = {
         "repo_id": "Systran/faster-whisper-medium",
         "dir_name": "faster-whisper-medium",
         "size_mb": 1500,
+        "min_commit_gb": 2.6,
         "label": "Medium (Akurasi Maksimal · ~1.5 GB)",
         "recommended": False,
     },
@@ -122,6 +196,7 @@ class ModelManager:
                 "stage": self._stage,
                 "message": self._message,
                 "error": self._error,
+                "memory_budget": get_memory_budget(),
                 "catalog": {
                     "whisper": WHISPER_MODELS,
                     "embedding": EMBEDDING_MODEL,
@@ -131,10 +206,13 @@ class ModelManager:
     def start_download(
         self,
         stt_model: str = "small",
-        include_embedding: bool = True,
+        include_embedding: bool | None = None,
     ) -> dict[str, Any]:
         if stt_model not in WHISPER_MODELS:
             stt_model = "small"
+        if include_embedding is None:
+            avail = get_memory_budget().get("avail_commit_gb")
+            include_embedding = True if avail is None else avail >= 2.4
 
         if os.environ.get("JARVIS_STT_HEADLESS") == "1":
             with self._lock:

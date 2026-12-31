@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -80,13 +81,29 @@ class SttParserWorker:
         # Non-blocking background load so boot & ping respond in <100ms even for medium (1.5GB)!
         self.transcriber.warm_load_async(
             model_size=configured_model,
-            on_done=lambda info: self.rpc.notify("models.ready", info),
+            on_done=self._on_warm_load_done,
         )
+
+    def _on_warm_load_done(self, info: dict[str, Any]) -> None:
+        self.rpc.notify("models.ready", info)
+        if (
+            not info.get("loaded")
+            and self.transcriber.oom_fallback_needed
+            and os.environ.get("JARVIS_STT_HEADLESS") != "1"
+            and os.environ.get("JARVIS_AUTO_OOM_FALLBACK", "1") != "0"
+        ):
+            installed = self.model_manager.status().get("installed_whisper", [])
+            if "base" not in installed:
+                log_stderr(
+                    "Whisper model hit OOM on host commit budget; auto-downloading Whisper base (145 MB) for self-healing offline STT",
+                    worker="stt_parser",
+                )
+                self.model_manager.start_download(stt_model="base", include_embedding=False)
 
     def _on_stt_model_downloaded(self, model_size: str) -> None:
         self.transcriber.warm_load_async(
             model_size=model_size,
-            on_done=lambda info: self.rpc.notify("models.ready", info),
+            on_done=self._on_warm_load_done,
         )
 
     def _register_handlers(self) -> None:
@@ -107,6 +124,7 @@ class SttParserWorker:
         self.rpc.register("tts.set_muted", self._handle_tts_set_muted)
         self.rpc.register("models.status", self._handle_models_status)
         self.rpc.register("models.download", self._handle_models_download)
+        self.rpc.register("stt.switch_model", self._handle_switch_model)
         self.rpc.register("stt.list_devices", self._handle_list_devices)
         self.rpc.register("stt.select_device", self._handle_select_device)
         self.rpc.register("nlu.learn_correction", self._handle_learn_correction)
@@ -155,7 +173,7 @@ class SttParserWorker:
             if now_mono - self._last_level_emit_ts >= 0.08:
                 self._last_level_emit_ts = now_mono
                 frame_rms = float(np.sqrt(np.mean(pcm * pcm)))
-                self.rpc.notify("stt.level", {"level": round(min(1.0, frame_rms * 14.0), 3)})
+                self.rpc.notify("stt.level", {"level": round(min(1.0, frame_rms * 35.0), 3)})
 
         events = self.vad.process_frame(pcm=pcm, rms=rms, duration_s=duration_s, is_speech=is_speech)
         self._emit_vad_events(events)
@@ -476,16 +494,44 @@ class SttParserWorker:
     def _handle_models_status(self, _params: dict[str, Any]) -> dict[str, Any]:
         st = self.model_manager.status(active_stt_model=self.transcriber.loaded_model_size or self.transcriber.model_size)
         st["stt_loaded"] = self.transcriber.is_loaded
+        st["stt_usable"] = self.transcriber.is_loaded
         st["stt_loading"] = self.transcriber.is_loading
+        st["stt_oom"] = self.transcriber.oom_fallback_needed
         st["stt_backend"] = self.transcriber.backend_name
         st["stt_error"] = self.transcriber.load_error
         st["loaded_model_size"] = self.transcriber.loaded_model_size
+        st["onnx_ready"] = self.parser.onnx_matcher.ready
         return st
 
     def _handle_models_download(self, params: dict[str, Any]) -> dict[str, Any]:
         stt_model = str(params.get("stt_model", self.transcriber.model_size or "small"))
-        include_emb = bool(params.get("include_embedding", True))
+        raw_inc = params.get("include_embedding")
+        include_emb = bool(raw_inc) if raw_inc is not None else None
         return self.model_manager.start_download(stt_model=stt_model, include_embedding=include_emb)
+
+    def _handle_switch_model(self, params: dict[str, Any]) -> dict[str, Any]:
+        target = str(params.get("model", "base")).strip().lower()
+        if target not in ("tiny", "base", "small", "medium"):
+            raise RpcError(-32602, f"Unsupported Whisper model: {target}")
+        st = self.model_manager.status(active_stt_model=self.transcriber.loaded_model_size or self.transcriber.model_size)
+        if target in st.get("installed_whisper", []):
+            self.transcriber.warm_load_async(model_size=target, on_done=self._on_warm_load_done)
+            try:
+                if self.paths.settings_db.exists():
+                    conn = sqlite3.connect(str(self.paths.settings_db), timeout=2.0)
+                    try:
+                        row = conn.execute("SELECT value_json FROM settings WHERE key = 'global'").fetchone()
+                        cur = dict(json.loads(row[0])) if row and row[0] else {}
+                        cur["stt_model"] = target
+                        conn.execute("UPDATE settings SET value_json = ? WHERE key = 'global'", (json.dumps(cur),))
+                        conn.commit()
+                    finally:
+                        conn.close()
+            except Exception as exc:  # noqa: BLE001
+                log_stderr(f"Could not persist switched stt_model: {exc}", worker="stt_parser")
+            return {"switching": True, "model": target, "downloading": False}
+        dl = self.model_manager.start_download(stt_model=target, include_embedding=False)
+        return {"switching": False, "model": target, "downloading": True, "status": dl}
 
     def _handle_list_devices(self, _params: dict[str, Any]) -> dict[str, Any]:
         return {"devices": self.mic.list_input_devices()}
