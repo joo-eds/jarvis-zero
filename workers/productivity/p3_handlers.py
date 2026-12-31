@@ -14,7 +14,8 @@ from workers.productivity.docx_gen import DocxGenerator
 from workers.productivity.notes import NotesManager
 from workers.productivity.reminders import ReminderManager
 from workers.productivity.screenshot import ScreenshotManager
-from workers.productivity.vault import VaultManager
+from workers.productivity.tasks import TaskManager
+from workers.productivity.vault import VaultManager, everything_status
 
 
 @dataclass
@@ -28,6 +29,7 @@ class ProductivityState:
     ask_file: AskFileAnalyzer
     docx_gen: DocxGenerator
     autotyper: AutoTyper
+    tasks: TaskManager
     headless: bool = False
 
 
@@ -42,6 +44,7 @@ def create_p3_state(paths: JarvisPaths, headless: bool | None = None) -> Product
         ask_file=AskFileAnalyzer(),
         docx_gen=DocxGenerator(paths.jarvis_db, paths.vault_dir),
         autotyper=AutoTyper(headless=headless),
+        tasks=TaskManager(paths.jarvis_db),
         headless=bool(headless),
     )
 
@@ -401,6 +404,61 @@ def register_p3_handlers(server: JsonRpcServer, state: ProductivityState) -> Non
 
     server.register("autotype.type_text", _autotype_type_text)
 
+    # --- Tasks / To-Do (v3.0) ---
+    def _task_create(params: dict[str, Any]) -> dict[str, Any]:
+        title = str(params.get("title") or params.get("text") or "").strip()
+        if not title:
+            raise RpcError(-32602, "task.create requires 'title'")
+        try:
+            return state.tasks.create_task(
+                title=title,
+                notes=str(params.get("notes") or ""),
+                priority=str(params.get("priority") or "normal"),
+                due_at=params.get("due_at"),
+                tags=params.get("tags") if isinstance(params.get("tags"), list) else None,
+            )
+        except ValueError as exc:
+            raise RpcError(-32602, str(exc)) from exc
+
+    def _task_list(params: dict[str, Any]) -> dict[str, Any]:
+        items = state.tasks.list_tasks(
+            status=params.get("status"),
+            limit=int(params.get("limit", 50)),
+        )
+        return {"tasks": items, "stats": state.tasks.stats()}
+
+    def _task_complete(params: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return state.tasks.complete_task(
+                task_id=int(params["id"]) if params.get("id") is not None else None,
+                query=str(params.get("query") or "") or None,
+            )
+        except KeyError as exc:
+            raise RpcError(-32004, str(exc)) from exc
+
+    def _task_toggle(params: dict[str, Any]) -> dict[str, Any]:
+        tid = params.get("id")
+        if tid is None:
+            raise RpcError(-32602, "task.toggle requires 'id'")
+        try:
+            return state.tasks.toggle_task(int(tid))
+        except KeyError as exc:
+            raise RpcError(-32004, str(exc)) from exc
+
+    def _task_delete(params: dict[str, Any]) -> dict[str, Any]:
+        return state.tasks.delete_task(
+            task_id=int(params["id"]) if params.get("id") is not None else None,
+            query=str(params.get("query") or "") or None,
+        )
+
+    server.register("task.create", _task_create)
+    server.register("task.list", _task_list)
+    server.register("task.complete", _task_complete)
+    server.register("task.toggle", _task_toggle)
+    server.register("task.delete", _task_delete)
+    server.register("task.clear_done", lambda _p: state.tasks.clear_done())
+    server.register("vault.everything_status", lambda _p: everything_status())
+
     # --- Local Undo Executor ---
     _undo_dispatch = {
         "reminder.delete": _reminder_delete,
@@ -412,6 +470,7 @@ def register_p3_handlers(server: JsonRpcServer, state: ProductivityState) -> Non
         "clipboard.pin": _clipboard_pin,
         "vault.delete": _vault_delete,
         "vault.restore": _vault_restore,
+        "task.delete": _task_delete,
     }
 
     def _undo_execute(params: dict[str, Any]) -> dict[str, Any]:

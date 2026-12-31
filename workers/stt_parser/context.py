@@ -201,9 +201,21 @@ class ContextStack:
         if matched_item is None:
             return new_slots, None
 
+        # Never leak context items into non-file / OS / web / timer slots.
+        non_context_intents = {
+            "app_open", "app_close", "web_open", "win_volume", "win_brightness",
+            "win_media", "win_window", "win_control", "time_now", "sys_info",
+            "calc_eval", "unit_convert", "timer_set", "timer_status", "timer_cancel",
+            "focus_start", "focus_pause", "focus_stop", "focus_status",
+            "task_create", "task_list", "task_complete", "task_delete",
+            "greeting_smalltalk", "help", "dismiss", "undo",
+        }
+        if intent in non_context_intents:
+            return new_slots, None
+
         ref_val = matched_item.reference_value()
         new_slots["target_ref"] = ref_val
-        if matched_item.path and not new_slots.get("path"):
+        if matched_item.path and not new_slots.get("path") and intent in ("ask_file", "ocr_screen", "qr_scan", "vault_search", "docx_generate", "dev_run_script", "note_delete", "note_append"):
             new_slots["path"] = matched_item.path
 
         if intent == "autotype":

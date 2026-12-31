@@ -83,6 +83,10 @@ def register_handlers(
         lambda p: win.launch_app(str(p.get("target", "")), args=p.get("args")),
     )
     server.register(
+        "win.open_url",
+        lambda p: win.open_url(str(p.get("url", "")), browser=p.get("browser")),
+    )
+    server.register(
         "win.close_app",
         lambda p: win.close_app(str(p.get("target", "")), confirmed=bool(p.get("confirmed", True))),
     )
@@ -120,6 +124,7 @@ def register_handlers(
     )
     server.register("win.timer_status", lambda _p: {"timers": win.timer_status()})
     server.register("win.timer_cancel", lambda p: win.timer_cancel(int(p.get("id", 0))))
+    server.register("win.timer_cancel_all", lambda _p: win.timer_cancel_all())
     server.register(
         "win.stopwatch_start",
         lambda p: win.stopwatch_start(label=str(p.get("label", "Stopwatch"))),

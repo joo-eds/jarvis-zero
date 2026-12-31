@@ -1096,6 +1096,68 @@ def api_file_open(body: dict[str, Any]):
     return {"opened": True, "path": str(target), "simulated": False}
 
 
+# v3.0 Tasks, Live Timers & Everything-CLI Status
+@app.get("/api/tasks")
+def api_tasks_list(status: str | None = None, limit: int = 50):
+    params: dict[str, Any] = {"limit": limit}
+    if status:
+        params["status"] = status
+    return supervisor.send("productivity", "task.list", params)
+
+
+@app.post("/api/tasks")
+def api_tasks_create(body: dict[str, Any]):
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="title is required")
+    return supervisor.send(
+        "productivity",
+        "task.create",
+        {
+            "title": title,
+            "priority": str(body.get("priority") or "normal"),
+            "notes": str(body.get("notes") or ""),
+            "due_at": body.get("due_at"),
+        },
+    )
+
+
+@app.post("/api/tasks/{task_id}/toggle")
+def api_tasks_toggle(task_id: int):
+    return supervisor.send("productivity", "task.toggle", {"id": task_id})
+
+
+@app.post("/api/tasks/complete")
+def api_tasks_complete(body: dict[str, Any]):
+    return supervisor.send(
+        "productivity",
+        "task.complete",
+        {"id": body.get("id"), "query": body.get("query")},
+    )
+
+
+@app.delete("/api/tasks/{task_id}")
+def api_tasks_delete(task_id: int):
+    return supervisor.send("productivity", "task.delete", {"id": task_id})
+
+
+@app.get("/api/timers")
+def api_timers_list():
+    res = supervisor.send("productivity", "win.timer_status", {})
+    timers = [t for t in (res.get("timers") or []) if t.get("status") == "running"]
+    return {"timers": timers}
+
+
+@app.post("/api/timers/{timer_id}/cancel")
+def api_timers_cancel(timer_id: int):
+    return supervisor.send("productivity", "win.timer_cancel", {"id": timer_id})
+
+
+@app.get("/api/vault/everything-status")
+def api_everything_status():
+    return supervisor.send("productivity", "vault.everything_status", {})
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()

@@ -622,4 +622,74 @@ export class JarvisBridge {
       body: JSON.stringify({ phrase, target_intent: targetIntent }),
     });
   }
+
+  // v3.0 Tasks, Live Timers & Everything-CLI status
+  public async listTasks(status?: string): Promise<Array<Record<string, unknown>>> {
+    if (this.isTauri) {
+      const res = await this.sendWorkerRpc<{ tasks?: Array<Record<string, unknown>> }>(
+        "productivity",
+        "task.list",
+        status ? { status } : {},
+      );
+      return res.tasks ?? [];
+    }
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    const res = await this.httpJson<{ tasks?: Array<Record<string, unknown>> }>(`/api/tasks${qs}`);
+    return res.tasks ?? [];
+  }
+
+  public async createTask(title: string, priority = "normal"): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("productivity", "task.create", { title, priority });
+    }
+    return this.httpJson("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify({ title, priority }),
+    });
+  }
+
+  public async toggleTask(id: number): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("productivity", "task.toggle", { id });
+    }
+    return this.httpJson(`/api/tasks/${id}/toggle`, { method: "POST" });
+  }
+
+  public async deleteTask(id: number): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("productivity", "task.delete", { id });
+    }
+    return this.httpJson(`/api/tasks/${id}`, { method: "DELETE" });
+  }
+
+  public async listTimers(): Promise<Array<Record<string, unknown>>> {
+    if (this.isTauri) {
+      const res = await this.sendWorkerRpc<{ timers?: Array<Record<string, unknown>> }>(
+        "productivity",
+        "win.timer_status",
+        {},
+      );
+      return (res.timers ?? []).filter((t) => t.status === "running");
+    }
+    const res = await this.httpJson<{ timers?: Array<Record<string, unknown>> }>("/api/timers");
+    return res.timers ?? [];
+  }
+
+  public async cancelTimer(id: number): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("productivity", "win.timer_cancel", { id });
+    }
+    return this.httpJson(`/api/timers/${id}/cancel`, { method: "POST" });
+  }
+
+  public async getEverythingStatus(): Promise<{ installed: boolean; path?: string | null; engine: string }> {
+    try {
+      if (this.isTauri) {
+        return await this.sendWorkerRpc("productivity", "vault.everything_status", {});
+      }
+      return await this.httpJson("/api/vault/everything-status");
+    } catch {
+      return { installed: false, engine: "fts5_local" };
+    }
+  }
 }

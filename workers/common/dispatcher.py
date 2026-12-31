@@ -1282,7 +1282,7 @@ class CommandDispatcher:
 
         if intent == "vault_search":
             query = str(slots.get("query") or slots.get("text") or "").strip()
-            res = self._call_worker("productivity", "vault.search", {"query": query})
+            res = self._call_worker("productivity", "vault.search", {"query": query, "include_everything": True})
             files = res.get("files", []) if isinstance(res, dict) else []
             return {
                 "action": "vault_search",
@@ -1636,16 +1636,27 @@ class CommandDispatcher:
             res = self._call_worker("knowledge", "knowledge.search", {"query": query})
             return {"action": "knowledge_search", "status": "ok", "message": f"Pencarian knowledge untuk '{query}'.", "cards": res.get("results", []), "data": res}
 
-        if intent == "focus_start":
-            if any(k in lower for k in ("henti", "stop")):
+        if intent in ("focus_start", "focus_pause", "focus_stop", "focus_status") or lower.strip() == "toggle_focus":
+            if intent == "focus_stop" or any(k in lower for k in ("henti", "stop")):
                 res = self._call_worker("automation", "focus.stop", {})
                 return {"action": "focus_stop", "status": "ok", "message": "Sesi fokus dihentikan.", "data": res}
-            if any(k in lower for k in ("pause", "jeda")):
+            if intent == "focus_pause" or lower.strip() == "toggle_focus" or any(k in lower for k in ("pause", "jeda")):
+                st = self._call_worker("automation", "focus.status", {})
+                if st.get("state") == "idle":
+                    mins = int(slots.get("number") or self._load_settings().get("focus_pomodoro_min", 25))
+                    res = self._call_worker("automation", "focus.start", {"focus_min": mins})
+                    return {"action": "focus_start", "status": "ok", "message": f"Focus Shield & Pomodoro {mins} menit dimulai.", "data": res}
                 res = self._call_worker("automation", "focus.pause", {})
-                return {"action": "focus_pause", "status": "ok", "message": "Timer fokus dijeda.", "data": res}
-            if "status" in lower or "cek" in lower:
+                msg = "Timer fokus dijeda." if res.get("paused") else "Timer fokus dilanjutkan."
+                return {"action": "focus_pause", "status": "ok", "message": msg, "data": res}
+            if intent == "focus_status" or "status" in lower or "cek" in lower or "sisa" in lower:
                 res = self._call_worker("automation", "focus.status", {})
-                return {"action": "focus_status", "status": "ok", "message": "Status Focus & Pomodoro.", "data": res}
+                rem = int(res.get("remaining_s") or 0)
+                if res.get("state") == "idle":
+                    msg = "Belum ada sesi fokus aktif."
+                else:
+                    msg = f"Sesi {res.get('state')} tersisa {rem // 60:02d}:{rem % 60:02d}."
+                return {"action": "focus_status", "status": "ok", "message": msg, "data": res}
             mins = int(slots.get("number") or self._load_settings().get("focus_pomodoro_min", 25))
             res = self._call_worker("automation", "focus.start", {"focus_min": mins})
             return {"action": "focus_start", "status": "ok", "message": f"Focus Shield & Pomodoro {mins} menit dimulai.", "data": res}
@@ -1893,14 +1904,203 @@ class CommandDispatcher:
 
         if intent == "timer_set":
             secs = int(slots.get("timer_seconds") or (int(slots.get("number") or 5) * 60))
-            label = f"Timer {secs // 60} menit" if secs >= 60 and secs % 60 == 0 else f"Timer {secs} detik"
+            if secs >= 3600 and secs % 3600 == 0:
+                label = f"Timer {secs // 3600} jam"
+            elif secs >= 60 and secs % 60 == 0:
+                label = f"Timer {secs // 60} menit"
+            else:
+                label = f"Timer {secs} detik"
             res = self._call_worker("productivity", "win.timer_start", {"label": label, "seconds": float(secs)})
             return {
                 "action": "timer_set",
                 "status": "ok",
                 "message": f"Siap, {label} sudah berjalan.",
+                "cards": [
+                    {
+                        "id": f"timer-{res.get('id', 0)}",
+                        "title": label,
+                        "subtitle": f"{secs // 60:02d}:{secs % 60:02d}",
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": res,
+                    }
+                ],
                 "data": res,
             }
+
+        if intent == "timer_status":
+            res = self._call_worker("productivity", "win.timer_status", {})
+            timers = [t for t in (res.get("timers") or []) if t.get("status") == "running"]
+            if not timers:
+                return {"action": "timer_status", "status": "ok", "message": "Tidak ada timer yang sedang berjalan.", "data": {"timers": []}}
+            parts = []
+            cards = []
+            for t in timers:
+                rem = int(round(float(t.get("remaining_s", 0))))
+                rem_str = f"{rem // 60:02d}:{rem % 60:02d}"
+                parts.append(f"{t.get('label', 'Timer')} sisa {rem_str}")
+                cards.append(
+                    {
+                        "id": f"timer-{t.get('id', 0)}",
+                        "title": rem_str,
+                        "subtitle": str(t.get("label", "Timer")),
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": t,
+                    }
+                )
+            return {
+                "action": "timer_status",
+                "status": "ok",
+                "message": " · ".join(parts) + ".",
+                "cards": cards,
+                "data": {"timers": timers},
+            }
+
+        if intent == "timer_cancel":
+            res = self._call_worker("productivity", "win.timer_cancel_all", {})
+            cnt = int(res.get("cancelled_count", 0))
+            msg = f"{cnt} timer dibatalkan." if cnt else "Tidak ada timer aktif untuk dibatalkan."
+            return {"action": "timer_cancel", "status": "ok", "message": msg, "data": res}
+
+        if intent == "web_open":
+            site = str(slots.get("url") or slots.get("site") or slots.get("app") or "").strip()
+            browser = str(slots.get("browser") or "").strip() or None
+            if not site:
+                site = "https://www.google.com"
+            res = self._call_worker("productivity", "win.open_url", {"url": site, "browser": browser})
+            target_lbl = str(res.get("url") or site)
+            via = f" di {browser}" if browser else ""
+            return {
+                "action": "web_open",
+                "status": "ok",
+                "message": f"Membuka {target_lbl}{via}.",
+                "cards": [
+                    {
+                        "id": "web-open-card",
+                        "title": site.title() if "://" not in site else site,
+                        "subtitle": target_lbl,
+                        "url": target_lbl,
+                        "category": "web",
+                        "card_type": "web",
+                        "card_kind": "media",
+                        "meta": res,
+                    }
+                ],
+                "data": res,
+            }
+
+        if intent == "task_create":
+            title = str(slots.get("task_title") or slots.get("text") or "").strip()
+            if not title:
+                title = raw_text
+            prio = str(slots.get("task_priority") or "normal")
+            res = self._call_worker("productivity", "task.create", {"title": title, "priority": prio})
+            return {
+                "action": "task_create",
+                "status": "ok",
+                "message": f"Tugas '{res.get('title', title)}' ditambahkan.",
+                "cards": [
+                    {
+                        "id": f"task-{res.get('id', 0)}",
+                        "title": str(res.get("title", title)),
+                        "subtitle": f"Prioritas: {res.get('priority', prio)}",
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": res,
+                    }
+                ],
+                "data": res,
+                "undo_state": res.get("undo_state"),
+            }
+
+        if intent == "task_list":
+            res = self._call_worker("productivity", "task.list", {"status": "todo"})
+            items = list(res.get("tasks") or [])
+            if not items:
+                return {"action": "task_list", "status": "ok", "message": "Belum ada tugas yang menunggu. Santai dulu!", "data": res}
+            cards = [
+                {
+                    "id": f"task-{t.get('id')}",
+                    "title": str(t.get("title")),
+                    "subtitle": f"#{t.get('id')} · Prioritas: {t.get('priority', 'normal')}",
+                    "category": "info",
+                    "card_type": "info",
+                    "card_kind": "info",
+                    "meta": t,
+                }
+                for t in items[:6]
+            ]
+            return {
+                "action": "task_list",
+                "status": "ok",
+                "message": f"Ada {len(items)} tugas aktif.",
+                "cards": cards,
+                "data": res,
+            }
+
+        if intent == "task_complete":
+            tid = slots.get("task_id")
+            q = str(slots.get("task_title") or slots.get("query") or "").strip()
+            res = self._call_worker("productivity", "task.complete", {"id": int(tid) if tid else None, "query": q or None})
+            return {
+                "action": "task_complete",
+                "status": "ok",
+                "message": f"Mantap! Tugas '{res.get('title')}' ditandai selesai.",
+                "data": res,
+            }
+
+        if intent == "task_delete":
+            tid = slots.get("task_id")
+            q = str(slots.get("task_title") or slots.get("query") or "").strip()
+            res = self._call_worker("productivity", "task.delete", {"id": int(tid) if tid else None, "query": q or None})
+            msg = f"Tugas '{res.get('title')}' dihapus." if res.get("deleted") else "Tugas tidak ditemukan."
+            return {"action": "task_delete", "status": "ok", "message": msg, "data": res}
+
+        if intent == "unit_convert":
+            val = float(slots.get("unit_value", 1.0))
+            u_from = str(slots.get("from_unit", "km"))
+            u_to = str(slots.get("to_unit", "mi"))
+            out = self.plugin_manager.execute("quick_calc", "calc.convert", {"value": val, "from_unit": u_from, "to_unit": u_to})
+            inner = out.get("result") if isinstance(out.get("result"), dict) else out
+            conv = inner.get("converted")
+            return {
+                "action": "unit_convert",
+                "status": "ok",
+                "message": f"{val:g} {u_from} = {conv} {u_to}.",
+                "cards": [
+                    {
+                        "id": "unit-convert",
+                        "title": f"{conv} {u_to}",
+                        "subtitle": f"{val:g} {u_from}",
+                        "category": "info",
+                        "card_type": "info",
+                        "card_kind": "info",
+                        "meta": inner,
+                    }
+                ],
+                "data": out,
+            }
+
+        if intent == "greeting_smalltalk":
+            if any(k in lower for k in ("terima kasih", "makasih", "thanks", "thank you")):
+                msg = "Sama-sama! Siap bantu kapan saja."
+            elif "pagi" in lower:
+                msg = "Selamat pagi! Ada yang bisa kubantu hari ini?"
+            elif "siang" in lower:
+                msg = "Selamat siang! Mau mulai apa sekarang?"
+            elif "sore" in lower:
+                msg = "Selamat sore! Perlu kubantu sesuatu?"
+            elif "malam" in lower:
+                msg = "Selamat malam! Siap bantu sebelum istirahat."
+            elif any(k in lower for k in ("apa kabar", "gimana kabar", "how are you")):
+                msg = "Semua sistem lokal sehat dan siap! Kamu gimana?"
+            else:
+                msg = "Halo! Ada yang bisa kubantu?"
+            return {"action": "greeting_smalltalk", "status": "ok", "message": msg}
 
         if intent == "routine_run":
             r_name = str(slots.get("routine_name") or raw_text).strip()

@@ -27,6 +27,41 @@ def _is_headless(override: bool | None) -> bool:
     )
 
 
+WEB_SERVICE_URLS: dict[str, str] = {
+    "google": "https://www.google.com",
+    "youtube": "https://www.youtube.com",
+    "spotify": "https://open.spotify.com",
+    "github": "https://github.com",
+    "gmail": "https://mail.google.com",
+    "mail": "https://mail.google.com",
+    "google drive": "https://drive.google.com",
+    "gdrive": "https://drive.google.com",
+    "drive": "https://drive.google.com",
+    "google calendar": "https://calendar.google.com",
+    "calendar": "https://calendar.google.com",
+    "gcal": "https://calendar.google.com",
+    "maps": "https://maps.google.com",
+    "google maps": "https://maps.google.com",
+    "whatsapp web": "https://web.whatsapp.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "notion": "https://www.notion.so",
+    "figma": "https://www.figma.com",
+    "canva": "https://www.canva.com",
+    "instagram": "https://www.instagram.com",
+    "tiktok": "https://www.tiktok.com",
+    "twitter": "https://x.com",
+    "x": "https://x.com",
+    "reddit": "https://www.reddit.com",
+    "linkedin": "https://www.linkedin.com",
+    "netflix": "https://www.netflix.com",
+    "tokopedia": "https://www.tokopedia.com",
+    "shopee": "https://shopee.co.id",
+    "wikipedia": "https://id.wikipedia.org",
+    "translate": "https://translate.google.com",
+    "google translate": "https://translate.google.com",
+}
+
+
 class WinControlsManager:
     """Windows OS controls, app alias CRUD, timers/stopwatches, and process management."""
 
@@ -59,6 +94,7 @@ class WinControlsManager:
 
         self._next_sw_id = 1
         self._stopwatches: dict[int, dict[str, Any]] = {}
+        self._indexed_once = False
 
     def stop(self) -> None:
         with self._lock:
@@ -260,6 +296,19 @@ class WinControlsManager:
             return builtin_uris[low]
 
         # Exact alias lookup
+        if not self._indexed_once and self._start_menu_dirs is None and not self.headless:
+            self._indexed_once = True
+            try:
+                conn_check = connect_jarvis_db(self.db_path)
+                try:
+                    cnt = int(conn_check.execute("SELECT COUNT(*) FROM app_aliases").fetchone()[0])
+                finally:
+                    conn_check.close()
+                if cnt == 0:
+                    self.index_start_menu()
+            except Exception:  # noqa: BLE001
+                pass
+
         conn = connect_jarvis_db(self.db_path)
         try:
             row = conn.execute(
@@ -309,14 +358,75 @@ class WinControlsManager:
         found = shutil.which(mapped)
         if found:
             return found
+        # Windows Registry App Paths fallback (finds Chrome/Firefox/Word/Excel reliably!)
+        if sys.platform == "win32" and not self.headless:
+            try:
+                import winreg
+
+                exe_name = mapped if mapped.lower().endswith(".exe") else f"{mapped}.exe"
+                for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                    try:
+                        with winreg.OpenKey(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}") as k:
+                            val, _ = winreg.QueryValueEx(k, None)
+                            if val and Path(val).is_file():
+                                return str(val)
+                    except OSError:
+                        continue
+            except Exception:  # noqa: BLE001
+                pass
+
         # On real Windows non-headless, allow launching standard known binaries/apps by name
         if sys.platform == "win32" and not self.headless and low in fallback_bins:
             return mapped
         return None
 
+    def open_url(self, url: str, browser: str | None = None) -> dict[str, Any]:
+        raw = (url or "").strip()
+        if not raw:
+            raise ValueError("URL atau nama situs kosong.")
+        low = raw.lower()
+        if low in WEB_SERVICE_URLS:
+            final_url = WEB_SERVICE_URLS[low]
+        elif raw.startswith(("http://", "https://")):
+            final_url = raw
+        elif "." in raw and " " not in raw:
+            final_url = f"https://{raw}"
+        else:
+            final_url = f"https://www.google.com/search?q={raw.replace(' ', '+')}"
+
+        if self.headless:
+            return {"opened": True, "url": final_url, "browser": browser or "default", "simulated": True}
+
+        if browser:
+            b_exe = self.resolve_app(browser)
+            if b_exe:
+                if self.process_spawner is not None:
+                    self.process_spawner([b_exe, final_url])
+                else:
+                    subprocess.Popen([b_exe, final_url], shell=False)  # noqa: S603
+                return {"opened": True, "url": final_url, "browser": browser, "simulated": False}
+
+        if sys.platform == "win32":
+            os.startfile(final_url)  # noqa: S606
+            return {"opened": True, "url": final_url, "browser": browser or "default", "simulated": False}
+        import webbrowser
+
+        webbrowser.open(final_url)
+        return {"opened": True, "url": final_url, "browser": browser or "default", "simulated": False}
+
     def launch_app(self, target: str, args: list[str] | None = None) -> dict[str, Any]:
         resolved = self.resolve_app(target)
         if not resolved:
+            low_target = (target or "").strip().lower()
+            if low_target in WEB_SERVICE_URLS:
+                web_res = self.open_url(WEB_SERVICE_URLS[low_target])
+                return {
+                    "launched": True,
+                    "opened_web_fallback": True,
+                    "target": target,
+                    "url": web_res["url"],
+                    "simulated": web_res["simulated"],
+                }
             if self.headless:
                 known_headless = {
                     "chrome", "msedge", "edge", "firefox", "code", "vscode", "cursor",
@@ -324,11 +434,11 @@ class WinControlsManager:
                     "spotify", "discord", "whatsapp", "telegram", "winword", "excel",
                     "powerpnt", "calc", "mspaint", "taskmgr",
                 }
-                if target.strip().lower() in known_headless:
+                if low_target in known_headless:
                     return {
                         "launched": True,
                         "target": target,
-                        "executable_path": target.strip().lower(),
+                        "executable_path": low_target,
                         "pid": 0,
                         "simulated": True,
                     }
@@ -731,6 +841,18 @@ class WinControlsManager:
                 return {"cancelled": False, "id": tid}
             entry["status"] = "cancelled"
             return {"cancelled": True, "id": tid}
+
+    def timer_cancel_all(self) -> dict[str, Any]:
+        with self._lock:
+            cancelled = 0
+            for tid, entry in self._timers.items():
+                if entry["status"] == "running":
+                    entry["status"] = "cancelled"
+                    h = self._timer_handles.pop(tid, None)
+                    if h:
+                        h.cancel()
+                    cancelled += 1
+            return {"cancelled_count": cancelled}
 
     def stopwatch_start(self, *, label: str = "Stopwatch") -> dict[str, Any]:
         with self._lock:

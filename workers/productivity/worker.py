@@ -79,6 +79,21 @@ class ProductivityWorker:
             if self.rpc.stop_event.wait(timeout=interval_s):
                 break
 
+    def _timer_ticker_loop(self) -> None:
+        had_active = False
+        while not self.rpc.stop_event.is_set():
+            try:
+                wc = self._p4_handles.get("win_controls")
+                if wc is not None and hasattr(wc, "timer_status"):
+                    active = [t for t in wc.timer_status() if t.get("status") == "running"]
+                    if active or had_active:
+                        self.rpc.notify("win.timer_tick", {"timers": active})
+                        had_active = bool(active)
+            except Exception as exc:  # noqa: BLE001
+                log_stderr(f"Timer ticker error: {exc}", worker="productivity")
+            if self.rpc.stop_event.wait(timeout=1.0):
+                break
+
     def start_background_threads(self) -> None:
         if self._bg_threads:
             return
@@ -92,9 +107,15 @@ class ProductivityWorker:
             name="productivity-clipboard",
             daemon=True,
         )
+        t_tmr = threading.Thread(
+            target=self._timer_ticker_loop,
+            name="productivity-timers",
+            daemon=True,
+        )
         t_rem.start()
         t_clip.start()
-        self._bg_threads = [t_rem, t_clip]
+        t_tmr.start()
+        self._bg_threads = [t_rem, t_clip, t_tmr]
 
     def stop_background_threads(self, timeout_s: float = 0.09) -> None:
         self.rpc.request_stop()

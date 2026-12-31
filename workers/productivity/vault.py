@@ -65,14 +65,46 @@ def _row_to_dict(row: Any, vault_dir: Path) -> dict[str, Any]:
     }
 
 
-def search_everything_cli(query: str, limit: int = 15) -> list[dict[str, Any]]:
-    """Optional Everything CLI (es.exe) adapter; returns [] cleanly if absent."""
+def find_everything_cli() -> str | None:
+    """Locate Voidtools Everything CLI (es.exe) across PATH and common Windows folders."""
     es_bin = shutil.which("es.exe") or shutil.which("es")
+    if es_bin:
+        return es_bin
+    candidates: list[Path] = [
+        Path(r"C:\Program Files\Everything\es.exe"),
+        Path(r"C:\Program Files (x86)\Everything\es.exe"),
+    ]
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "JarvisZero" / "bin" / "es.exe")
+        candidates.append(Path(local_app) / "Programs" / "Everything" / "es.exe")
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def everything_status() -> dict[str, Any]:
+    path = find_everything_cli()
+    return {
+        "installed": path is not None,
+        "path": path,
+        "engine": "everything_cli" if path else "fts5_local",
+    }
+
+
+def search_everything_cli(query: str, limit: int = 15, sort_recent: bool = True) -> list[dict[str, Any]]:
+    """Voidtools Everything CLI (es.exe) adapter with date-modified sorting; returns [] cleanly if absent."""
+    es_bin = find_everything_cli()
     if not es_bin or not query.strip():
         return []
     try:
+        cmd = [es_bin, "-n", str(int(limit))]
+        if sort_recent:
+            cmd.extend(["-sort", "date-modified-descending"])
+        cmd.append(query.strip())
         proc = subprocess.run(
-            [es_bin, "-n", str(int(limit)), query.strip()],
+            cmd,
             capture_output=True,
             text=True,
             timeout=3.0,
@@ -102,6 +134,57 @@ def search_everything_cli(query: str, limit: int = 15) -> list[dict[str, Any]]:
         return results
     except Exception:
         return []
+
+
+def _fast_user_dirs_scan(user_dirs: list[Path], query: str, limit: int = 12, max_entries: int = 1500) -> list[dict[str, Any]]:
+    """Bounded depth-2 filename scan fallback when es.exe is not installed."""
+    q_low = (query or "").strip().lower()
+    if not q_low:
+        return []
+    terms = [t for t in q_low.split() if t]
+    matches: list[dict[str, Any]] = []
+    scanned = 0
+    for root in user_dirs:
+        if not root.is_dir():
+            continue
+        stack: list[tuple[Path, int]] = [(root, 0)]
+        while stack and len(matches) < limit and scanned < max_entries:
+            cur, depth = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        scanned += 1
+                        if scanned >= max_entries:
+                            break
+                        name = entry.name
+                        if name.startswith(".") or name in ("node_modules", "__pycache__", ".git", ".venv"):
+                            continue
+                        nl = name.lower()
+                        if all(t in nl for t in terms):
+                            try:
+                                size = entry.stat().st_size if entry.is_file() else 0
+                            except OSError:
+                                size = 0
+                            p = Path(entry.path)
+                            matches.append(
+                                {
+                                    "id": None,
+                                    "title": p.stem or p.name,
+                                    "file_path": str(p),
+                                    "category": "folder" if entry.is_dir() else "user_file",
+                                    "size_bytes": size,
+                                    "pinned": False,
+                                    "indexed_at": utc_now_iso(),
+                                    "read_only": True,
+                                }
+                            )
+                            if len(matches) >= limit:
+                                break
+                        if depth < 2 and entry.is_dir(follow_symlinks=False):
+                            stack.append((Path(entry.path), depth + 1))
+            except OSError:
+                continue
+    return matches
 
 
 class VaultManager:
@@ -260,7 +343,11 @@ class VaultManager:
 
         if include_everything and len(results) < limit:
             seen_paths = {r["file_path"] for r in results}
-            for es_item in search_everything_cli(query, limit=limit - len(results)):
+            remaining = limit - len(results)
+            es_hits = search_everything_cli(query, limit=remaining)
+            if not es_hits:
+                es_hits = _fast_user_dirs_scan(self.user_dirs, query, limit=remaining)
+            for es_item in es_hits:
                 if es_item["file_path"] not in seen_paths:
                     results.append(es_item)
                     seen_paths.add(es_item["file_path"])
