@@ -21,7 +21,7 @@ export interface JarvisSettings {
   loopback_suppression: boolean;
   fallback_hotkey: string;
   autostart_windows: boolean;
-  stt_model: "base" | "small";
+  stt_model: "tiny" | "base" | "small" | "medium";
   silence_timeout_s: number;
   theme_variant: string;
   tts_muted: boolean;
@@ -35,6 +35,13 @@ export interface JarvisSettings {
   triple_clap_command?: string;
   proactive_rules_enabled?: boolean;
   clipboard_poll_ms?: number;
+  // v2.0 settings
+  mic_device_index?: number | null;
+  wakeword_enabled?: boolean;
+  wakeword_phrase?: string;
+  onboarding_completed?: boolean;
+  clap_sensitivity_preset?: "relaxed" | "balanced" | "strict";
+  developer_mode?: boolean;
 }
 
 export interface WorkerInfo {
@@ -224,18 +231,18 @@ export interface JarvisAppState {
 }
 
 export const DEFAULT_SETTINGS: JarvisSettings = {
-  sensitivity_multiplier: 4.0,
+  sensitivity_multiplier: 3.2,
   adaptive_noise_floor: true,
-  min_interval_ms: 150,
-  max_interval_ms: 650,
-  cooldown_ms: 1500,
+  min_interval_ms: 120,
+  max_interval_ms: 850,
+  cooldown_ms: 1200,
   loopback_suppression: true,
   fallback_hotkey: "Ctrl+Alt+Space",
   autostart_windows: true,
-  stt_model: "base",
-  silence_timeout_s: 2.0,
-  theme_variant: "ironman-holo",
-  tts_muted: false,
+  stt_model: "small",
+  silence_timeout_s: 2.2,
+  theme_variant: "minimal-glass",
+  tts_muted: true,
   mic_muted: false,
   sfx_enabled: true,
   focus_pomodoro_min: 25,
@@ -245,6 +252,12 @@ export const DEFAULT_SETTINGS: JarvisSettings = {
   triple_clap_command: "screenshot",
   proactive_rules_enabled: true,
   clipboard_poll_ms: 600,
+  mic_device_index: null,
+  wakeword_enabled: false,
+  wakeword_phrase: "hey jarvis",
+  onboarding_completed: false,
+  clap_sensitivity_preset: "balanced",
+  developer_mode: false,
 };
 
 type Listener = (state: JarvisAppState) => void;
@@ -295,13 +308,13 @@ export class JarvisStore {
       trainer: {
         state: "idle",
         captured_pairs: 0,
-        target_pairs: 8,
-        ambient_rms: 0.005,
-        noise_floor_db: -46.0,
+        target_pairs: 6,
+        ambient_rms: 0.004,
+        noise_floor_db: -48.0,
         profile_saved: false,
         similarity_threshold: null,
         noise_progress: 0,
-        last_message: "Mulai Langkah 1 untuk kalibrasi kebisingan ruangan (3 detik).",
+        last_message: "Tenang sebentar 2 detik untuk menyesuaikan ruangan.",
         last_band_ratio: null,
         last_interval_ms: null,
         last_score_percent: null,

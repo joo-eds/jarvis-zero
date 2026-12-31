@@ -2,418 +2,137 @@ import "./styles/tokens.css";
 import "./styles/hud.css";
 
 import { JarvisBridge, type CaptureRegion, type CommandResult, type WorkerEventPayload } from "./bridge/jarvisBridge";
-import { ArcVisualizer } from "./components/arcVisualizer";
 import {
   renderAutomationView,
   type AutomationRuleItem,
   type AutomationViewModel,
-  type DagRunItem,
-  type DagWorkflowItem,
   type MacroItem,
+  type RoutineItem,
+  type RoutineStepItem,
   type WorkspaceSnapshotItem,
 } from "./components/automationView";
 import { renderClapWizardView } from "./components/clapWizardView";
-import { renderDeckView } from "./components/deckView";
-import { renderDevToolsView, type DevToolsViewModel } from "./components/devtoolsView";
+import { renderGlassDrawer } from "./components/glassDrawer";
 import { icon } from "./components/icons";
-import {
-  renderKnowledgeView,
-  type DuplicateGroup,
-  type KnowledgeGraphEdge,
-  type KnowledgeGraphNode,
-  type KnowledgeQaResult,
-  type KnowledgeSearchHit,
-  type KnowledgeViewModel,
-} from "./components/knowledgeView";
+import { renderOnboardingView, type ModelStatusSnapshot } from "./components/onboardingView";
 import { bindRegionSelector, renderRegionSelector } from "./components/regionSelector";
+import type { RichCardItem } from "./components/resultCards";
 import { renderSettingsView, type OAuthProviderStatus } from "./components/settingsView";
-import { renderTelemetryStrip } from "./components/telemetryStrip";
-import { renderToastsAndConfirm } from "./components/toastManager";
-import { renderWorkersView } from "./components/workersView";
-import {
-  JarvisStore,
-  type AutomationSubTab,
-  type DevToolsSubTab,
-  type FocusState,
-  type JarvisSettings,
-  type SkillEntry,
-  type ViewId,
-} from "./state/store";
-import { esc } from "./utils/html";
+import { renderStageView, type AudioDeviceOption } from "./components/stageView";
+import { VoiceCircle } from "./components/voiceCircle";
+import { JarvisStore, type FocusState, type JarvisSettings, type ViewId } from "./state/store";
+import { esc, formatBytes } from "./utils/html";
 
 const store = new JarvisStore();
-let arcViz: ArcVisualizer | null = null;
-let confirmInterval: number | null = null;
-let telemetryInterval: number | null = null;
-let clockInterval: number | null = null;
-let commandDraft = "";
+let voiceCircle: VoiceCircle | null = null;
+let typewriterTimer: number | null = null;
+let autoCloseTimer: number | null = null;
 let trainerNoiseTimer: number | null = null;
-let workerLogQuery = "";
+let confirmInterval: number | null = null;
+
+// UI view state
+let drawerOpen = false;
+let onboardingOpen = false;
+let micMenuOpen = false;
+let showFalseClapBtn = false;
+let canUndo = false;
+let displayResponse = "";
+let isTyping = false;
+let activeCards: RichCardItem[] = [];
+let audioDevices: AudioDeviceOption[] = [];
+let modelStatus: ModelStatusSnapshot | null = null;
 let oauthProviders: OAuthProviderStatus[] = [];
 
-type PendingConfirmSource =
-  | { type: "command"; region?: CaptureRegion | null }
-  | { type: "disambiguate"; choice: number }
-  | {
-      type: "fill_slot";
-      intent: string;
-      slotName: string;
-      value: string;
-      slots?: Record<string, unknown> | null;
-    }
-  | { type: "dev_script"; scriptPath: string };
+// Quick Look / Folder Peek modal
+let quickLookCard: RichCardItem | null = null;
+let folderPeekItems: Array<{ name: string; path: string; is_dir: boolean; extension: string; size_bytes: number }> = [];
 
-let pendingConfirmSource: PendingConfirmSource = { type: "command" };
+// Library / Knowledge state
+let libraryQuery = "";
+let libraryAnswer = "";
+let libraryCitations: Array<{ index: number; file_path: string; snippet: string }> = [];
+let libraryHits: RichCardItem[] = [];
+let libraryBusy = false;
 
-const knowledgeVm: KnowledgeViewModel = {
-  query: "",
-  qaQuestion: "",
-  loading: false,
-  stats: {},
-  searchResults: [],
-  qaResult: null,
-  graph: { nodes: [], edges: [] },
-  selectedNodeId: null,
-  backlinks: [],
-  duplicates: [],
-};
+// Pending confirm source
+type ConfirmSource = { type: "command"; region?: CaptureRegion | null };
+let pendingConfirmSource: ConfirmSource = { type: "command" };
 
-const automationVm: AutomationViewModel = {
+// Automation state
+const autoVm: AutomationViewModel = {
+  presets: [],
+  routines: [],
   workspaces: [],
   rules: [],
   macros: [],
-  workflows: [],
-  runs: [],
-  lastTrace: null,
+  draftName: "",
+  draftTrigger: "",
+  draftSteps: [{ type: "open_app", value: "vscode", label: "Buka VS Code" }],
 };
 
-const devtoolsVm: DevToolsViewModel = {
-  repoPath: "",
-  gitStatus: null,
-  gitDiff: "",
-  ports: [],
-  processes: [],
-  logPath: "",
-  logTail: "",
-  scriptPath: "scripts/verify.sh",
-  scriptOutput: "",
-  skills: [],
-  skillOutput: "",
-  speakerStatus: { enrolled: false, speaker_id: null, samples_count: 0, threshold: null },
-  speakerVerifyResult: null,
-};
-
-const VALID_VIEWS: ReadonlySet<string> = new Set([
-  "deck",
-  "knowledge",
-  "automation",
-  "devtools",
-  "trainer",
-  "workers",
-  "settings",
-]);
-
-function formatClock(): string {
-  return new Date().toLocaleTimeString("id-ID", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+// ---------------------------------------------------------------------------
+// Typewriter & Adaptive Post-Action Helpers
+// ---------------------------------------------------------------------------
+function stopTypewriter(): void {
+  if (typewriterTimer !== null) {
+    window.clearInterval(typewriterTimer);
+    typewriterTimer = null;
+  }
+  isTyping = false;
 }
 
-const bridge = new JarvisBridge({
-  onConnectionChange: (mode) => {
-    store.patch({ bridgeMode: mode });
-    renderTelemetryOnly();
-  },
-  onSummoned: (reason) => {
-    store.summon(reason);
-    renderShell();
-    focusCommandInput();
-  },
-  onRetriggered: (reason) => {
-    stopConfirmTimer();
-    pendingConfirmSource = { type: "command" };
-    store.retriggerClap();
-    store.pushToast({ kind: "info", title: "Re-trigger", message: `Sesi baru dimulai (${reason}).` });
-    renderShell();
-    focusCommandInput();
-  },
-  onNavigate: (view) => {
-    if (VALID_VIEWS.has(view)) {
-      store.setView(view as ViewId);
-      void loadViewData(view as ViewId);
-      renderShell();
-    }
-  },
-  onWorkerEvent: handleWorkerEvent,
-});
-
-function handleWorkerEvent(evt: WorkerEventPayload): void {
-  const { worker, method, params } = evt;
-
-  if (worker === "stt_parser" || method.startsWith("vad.") || method.startsWith("stt.")) {
-    if (method === "vad.speech_start") {
-      store.patch({ sttListening: true, hudState: "listening" });
-      if (store.state.activeView === "deck") renderWorkspaceAndOverlay();
-      return;
-    }
-    if (method === "vad.countdown") {
-      const rem = typeof params.remaining_s === "number" ? params.remaining_s : 0;
-      store.setVadCountdown(rem);
-      arcViz?.update({
-        bands: store.state.fftBands,
-        hudState: store.state.hudState,
-        silenceCountdown: rem,
-        silenceTimeoutS: store.state.settings.silence_timeout_s,
-        pulseSeq: store.state.pulseSeq,
-      });
-      if (store.state.activeView === "deck") {
-        const sub = document.querySelector(".arc-sub-label");
-        if (sub) sub.textContent = `${rem.toFixed(1)}s`;
-      }
-      return;
-    }
-    if (method === "vad.no_speech") {
-      store.setVadCountdown(null);
-      store.markStayIdle("Tidak ada suara terdeteksi (<0.4s).");
-      if (store.state.activeView === "deck") renderWorkspaceAndOverlay();
-      return;
-    }
-    if (method === "stt.interim") {
-      store.setSttInterim(String(params.text ?? ""));
-      if (store.state.activeView === "deck") renderWorkspaceAndOverlay();
-      return;
-    }
-    if (method === "stt.final") {
-      const text = String(params.text ?? "").trim();
-      store.setSttFinal(text);
-      if (store.state.activeView === "deck") renderWorkspaceAndOverlay();
-      return;
-    }
-  }
-
-  if (method === "reminder.due") {
-    const rid = typeof params.id === "number" ? params.id : Number(params.id ?? 0);
-    const msg = String(params.message ?? "Pengingat jatuh tempo");
-    const linked = params.linked_path ? String(params.linked_path) : undefined;
-    store.pushToast({
-      kind: "reminder",
-      title: "Pengingat Jatuh Tempo",
-      message: msg,
-      reminderId: Number.isFinite(rid) ? rid : undefined,
-      linkedPath: linked,
-    });
-    playChime(960, 0.1);
-    renderOverlayOnly();
+function startTypewriter(text: string): void {
+  stopTypewriter();
+  if (!text) {
+    displayResponse = "";
+    isTyping = false;
     return;
   }
-
-  if (method === "focus.tick") {
-    store.updateFocusState({
-      state: String(params.state ?? "idle"),
-      mode: String(params.mode ?? "focus"),
-      paused: Boolean(params.paused),
-      remaining_s: Number(params.remaining_s ?? 0),
-      planned_s: Number(params.planned_s ?? 1500),
-      distractions: Number(params.distractions ?? 0),
-      shield_enabled: params.shield_enabled !== false,
-    });
-    renderTelemetryOnly();
-    if (store.state.activeView === "automation" && store.state.activeSubTabs.automation === "focus") {
-      renderWorkspaceAndOverlay();
+  displayResponse = "";
+  isTyping = true;
+  let pos = 0;
+  const step = Math.max(1, Math.ceil(text.length / 48));
+  typewriterTimer = window.setInterval(() => {
+    pos = Math.min(text.length, pos + step);
+    displayResponse = text.slice(0, pos);
+    const el = document.querySelector(".stage-response");
+    if (el) {
+      el.innerHTML = `${esc(displayResponse)}${pos < text.length ? `<span class="typewriter-caret" aria-hidden="true"></span>` : ""}`;
     }
-    return;
-  }
-
-  if (method === "automation.triggered") {
-    const ruleName = String(params.rule_name ?? params.name ?? "Trigger");
-    notifyToast("info", `Otomasi: ${ruleName}`, String(params.message ?? "Aturan proaktif dipicu."));
-    renderOverlayOnly();
-    return;
-  }
-
-  if (method === "knowledge.indexed") {
-    if (store.state.activeView === "knowledge") {
-      void loadViewData("knowledge");
+    if (pos >= text.length) {
+      stopTypewriter();
     }
-    return;
-  }
+  }, 16);
+}
 
-  if (worker !== "audio_wake") return;
-
-  if (method === "audio.fft_frame") {
-    const bands = Array.isArray(params.bands) ? (params.bands as number[]) : store.state.fftBands;
-    const liveDb = typeof params.db === "number" ? params.db : store.state.liveDb;
-    const floorDb =
-      typeof params.noise_floor_db === "number" ? params.noise_floor_db : store.state.noiseFloorDb;
-    store.state.fftBands = bands;
-    store.state.liveDb = liveDb;
-    store.state.noiseFloorDb = floorDb;
-    arcViz?.update({
-      bands,
-      hudState: store.state.hudState,
-      silenceCountdown: store.state.silenceCountdown,
-      silenceTimeoutS: store.state.settings.silence_timeout_s,
-      pulseSeq: store.state.pulseSeq,
-    });
-    if (store.state.silenceCountdown === null) {
-      const sub = document.querySelector(".arc-sub-label");
-      if (sub) sub.textContent = `${liveDb.toFixed(1)} dB`;
-    }
-    const floor = document.querySelector(".arc-floor-label");
-    if (floor) floor.textContent = `Floor ${floorDb.toFixed(0)} dB`;
-    return;
-  }
-
-  if (method === "clap.detected") {
-    const conf = typeof params.confidence === "number" ? Math.round(params.confidence * 100) : 0;
-    const interval = typeof params.interval_ms === "number" ? Math.round(params.interval_ms) : 0;
-    store.summon(`Prok-Prok (${conf}% · ${interval} ms)`);
-    playChime(880, 0.08);
-    notifyToast("ok", "Tepuk 2x Terdeteksi", `Skor keyakinan ${conf}% · jeda ${interval} ms`);
-    renderWorkspaceAndOverlay();
-    return;
-  }
-
-  if (method === "gesture.detected") {
-    const g = String(params.gesture ?? "gesture");
-    const cmd = String(params.command ?? "");
-    notifyToast("info", `Gestur ${g}`, cmd ? `Menjalankan: ${cmd}` : "Gestur terdeteksi");
-    renderOverlayOnly();
-    if (cmd && store.state.settings.triple_clap_enabled !== false) {
-      void runCommandText(cmd);
-    }
-    return;
-  }
-
-  if (method === "trainer.progress") {
-    const phase = String(params.phase ?? "");
-    if (phase === "noise_progress") {
-      store.updateTrainer({
-        state: "calibrating_noise",
-        noise_progress: Number(params.progress ?? 0),
-        last_message: `Mengukur kebisingan ruangan... ${Math.round(Number(params.progress ?? 0) * 100)}%`,
-      });
-    } else if (phase === "noise_complete") {
-      stopNoiseSimTimer();
-      store.updateTrainer({
-        state: "noise_done",
-        noise_progress: 1,
-        ambient_rms: Number(params.ambient_rms ?? 0.005),
-        noise_floor_db: Number(params.noise_floor_db ?? -46),
-        last_message: `Noise floor dikunci pada ${Number(params.noise_floor_db ?? -46).toFixed(1)} dB. Lanjut rekam 8× tepuk 2x.`,
-      });
-    } else if (phase === "capture_started") {
-      store.updateTrainer({
-        state: "capturing",
-        captured_pairs: Number(params.captured_pairs ?? 0),
-        last_message: "Siap merekam 8× tepuk 2x (prok-prok) dengan jeda 150–650 ms.",
-      });
-    } else if (phase === "capture") {
-      const accepted = Boolean(params.accepted);
-      store.updateTrainer({
-        state: String(params.state ?? "capturing"),
-        captured_pairs: Number(params.captured_pairs ?? store.state.trainer.captured_pairs),
-        last_band_ratio:
-          typeof params.band_ratio_1k_4k === "number" ? params.band_ratio_1k_4k : store.state.trainer.last_band_ratio,
-        last_interval_ms:
-          typeof params.interval_ms === "number" ? params.interval_ms : store.state.trainer.last_interval_ms,
-        last_message: String(params.message ?? (accepted ? "Sampel diterima" : "Sampel ditolak")),
-      });
-      if (accepted) playChime(1040, 0.05);
-    } else if (phase === "profile_saved") {
-      const prof = (params.profile ?? {}) as Record<string, unknown>;
-      store.patch({ profileLoaded: true });
-      store.updateTrainer({
-        state: "saved",
-        profile_saved: true,
-        similarity_threshold: Number(prof.similarity_threshold ?? 0.78),
-        last_message: "Profil tersimpan ke clap_profile.json. Silakan jalankan Live Match Test.",
-      });
-      playChime(1180, 0.09);
-    } else if (phase === "live_test_started") {
-      store.updateTrainer({
-        state: "live_test",
-        last_message: "Live Match Test aktif — uji tepuk tangan valid dan tolak gebrakan meja.",
-      });
-    } else if (phase === "live_test") {
-      const matched = Boolean(params.matched);
-      store.updateTrainer({
-        state: "live_test",
-        last_matched: matched,
-        last_score_percent: Number(params.score_percent ?? 0),
-        last_band_ratio:
-          typeof params.band_ratio_1k_4k === "number" ? params.band_ratio_1k_4k : store.state.trainer.last_band_ratio,
-        last_interval_ms:
-          typeof params.interval_ms === "number" ? params.interval_ms : store.state.trainer.last_interval_ms,
-        last_message: matched
-          ? `Match test LOLOS (${Number(params.score_percent ?? 0)}%).`
-          : `Match test DITOLAK (${String(params.reason ?? "mismatch")}).`,
-      });
-    } else if (phase === "cancelled") {
-      stopNoiseSimTimer();
-      store.updateTrainer({
-        state: "idle",
-        captured_pairs: 0,
-        noise_progress: 0,
-        profile_saved: false,
-        last_matched: null,
-        last_score_percent: null,
-        last_band_ratio: null,
-        last_interval_ms: null,
-        last_message: "Wizard direset. Mulai dari Langkah 1 (Noise Ruangan).",
-      });
-    }
-    if (store.state.activeView === "trainer") {
-      renderWorkspaceAndOverlay();
-    }
+function cancelAutoClose(): void {
+  if (autoCloseTimer !== null) {
+    window.clearTimeout(autoCloseTimer);
+    autoCloseTimer = null;
   }
 }
 
-function notifyToast(
-  kind: "info" | "ok" | "warn" | "error" | "reminder",
-  title: string,
-  message: string,
-  errorDetail?: string,
-  retryCommand?: string,
-): void {
-  const id = store.pushToast({ kind, title, message, errorDetail, retryCommand });
-  if (kind === "info" || kind === "ok") {
-    window.setTimeout(() => {
-      if (store.state.toasts.some((t) => t.id === id)) {
-        store.dismissToast(id);
-        renderOverlayOnly();
-      }
-    }, 4200);
-  }
-}
-
-function playChime(freq: number, durationS: number): void {
-  if (!store.state.settings.sfx_enabled || store.state.settings.tts_muted) return;
-  try {
-    const ctx = new AudioContext();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.05, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationS);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + durationS);
-    window.setTimeout(() => void ctx.close(), Math.ceil(durationS * 1000) + 80);
-  } catch {
-    // Ignore audio context autoplay blocks in headless environments.
-  }
-}
-
-function stopNoiseSimTimer(): void {
-  if (trainerNoiseTimer !== null) {
-    window.clearInterval(trainerNoiseTimer);
-    trainerNoiseTimer = null;
+function scheduleAdaptivePostAction(action: string, hasCards: boolean): void {
+  cancelAutoClose();
+  if (drawerOpen || onboardingOpen || quickLookCard || store.state.pendingConfirm) return;
+  const quickActionSet = new Set([
+    "app_open",
+    "app_close",
+    "win_volume",
+    "win_brightness",
+    "win_media",
+    "win_window",
+    "timer_set",
+    "routine_run",
+    "note_create",
+    "reminder_create",
+    "screenshot_full",
+  ]);
+  if (quickActionSet.has(action) && !hasCards && bridge.isTauri) {
+    autoCloseTimer = window.setTimeout(() => {
+      autoCloseTimer = null;
+      void bridge.hideHud();
+    }, 2400);
   }
 }
 
@@ -424,1755 +143,1284 @@ function stopConfirmTimer(): void {
   }
 }
 
-function startConfirmCountdown(): void {
-  stopConfirmTimer();
-  const pending = store.state.pendingConfirm;
-  if (!pending || pending.countdownSeconds === null) return;
-  confirmInterval = window.setInterval(() => {
-    const cur = store.state.pendingConfirm;
-    if (!cur || cur.countdownSeconds === null) {
-      stopConfirmTimer();
+// ---------------------------------------------------------------------------
+// Bridge & Real-Time Worker Events
+// ---------------------------------------------------------------------------
+const bridge = new JarvisBridge({
+  onConnectionChange: (mode) => {
+    store.patch({ bridgeMode: mode });
+  },
+  onSummoned: (reason) => {
+    cancelAutoClose();
+    store.summon(reason);
+    showFalseClapBtn = reason.includes("clap");
+    if (!store.state.settings.mic_muted && !onboardingOpen && !drawerOpen && modelStatus?.stt_ready) {
+      void bridge.startSttListening().catch(() => {});
+    }
+    render();
+  },
+  onRetriggered: (reason) => {
+    cancelAutoClose();
+    stopConfirmTimer();
+    store.retriggerClap();
+    showFalseClapBtn = reason.includes("clap");
+    if (!store.state.settings.mic_muted && !onboardingOpen && !drawerOpen && modelStatus?.stt_ready) {
+      void bridge.startSttListening().catch(() => {});
+    }
+    render();
+  },
+  onNavigate: (view) => {
+    if (view === "stage" || view === "deck") {
+      drawerOpen = false;
+      onboardingOpen = false;
+      render();
       return;
     }
-    const next = cur.countdownSeconds - 1;
-    if (next <= 0) {
-      stopConfirmTimer();
-      const cmd = cur.command;
-      store.patch({ pendingConfirm: null, hudState: "stay_idle" });
-      void executeConfirmed(cmd);
-      return;
-    }
-    store.patch({ pendingConfirm: { ...cur, countdownSeconds: next } });
-    renderOverlayOnly();
-  }, 1000);
-}
+    drawerOpen = true;
+    const mapped: ViewId =
+      view === "automation" || view === "knowledge" || view === "trainer" || view === "settings"
+        ? (view as ViewId)
+        : "settings";
+    store.setView(mapped);
+    void loadDrawerData(mapped);
+    render();
+  },
+  onWorkerEvent: handleWorkerEvent,
+});
 
-async function executeConfirmed(command: string): Promise<void> {
-  const source = pendingConfirmSource;
-  pendingConfirmSource = { type: "command" };
+function handleWorkerEvent(evt: WorkerEventPayload): void {
+  const { worker, method, params } = evt;
 
-  try {
-    if (source.type === "dev_script") {
-      const res = await bridge.sendWorkerRpc<{
-        ok?: boolean;
-        returncode?: number;
-        stdout?: string;
-        stderr?: string;
-        error?: string;
-      }>("devtools", "dev.run_script", {
-        script_path: source.scriptPath,
-        confirmed: true,
-      });
-      const lines = [
-        `returncode: ${res.returncode ?? (res.ok ? 0 : 1)}`,
-        res.error ? `error: ${res.error}` : "",
-        res.stdout ? `--- stdout ---\n${res.stdout}` : "",
-        res.stderr ? `--- stderr ---\n${res.stderr}` : "",
-      ].filter(Boolean);
-      devtoolsVm.scriptOutput = lines.join("\n") || "(selesai tanpa output)";
-      notifyToast(
-        res.ok === false ? "warn" : "ok",
-        "Script Runner",
-        res.ok === false ? `Exit code ${res.returncode ?? 1}` : `Script ${source.scriptPath} selesai.`,
-      );
-      renderWorkspaceAndOverlay();
-      return;
-    }
-
-    let res: CommandResult;
-    if (source.type === "disambiguate") {
-      res = await bridge.resolveDisambiguation(source.choice, true);
-    } else if (source.type === "fill_slot") {
-      res = await bridge.fillSlot(
-        source.intent,
-        source.slotName,
-        source.value,
-        source.slots ?? null,
-        true,
-      );
-    } else {
-      res = await bridge.confirmCommand(command, true, source.region ?? null);
-    }
-    applyCommandResult(command, res, source);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    notifyToast("error", "Konfirmasi Gagal", msg, msg, command);
+  if (method === "models.progress") {
+    modelStatus = params as unknown as ModelStatusSnapshot;
+    render();
+    return;
   }
-  const actions = await bridge.getActionLog(25).catch(() => store.state.actions);
-  store.patch({ actions });
-  renderWorkspaceAndOverlay();
+
+  if (worker === "stt_parser" || method.startsWith("vad.") || method.startsWith("stt.")) {
+    if (method === "vad.speech_start") {
+      store.patch({ sttListening: true, hudState: "listening" });
+      updateCircleOnly();
+      return;
+    }
+    if (method === "vad.countdown") {
+      const rem = typeof params.remaining_s === "number" ? params.remaining_s : 0;
+      store.setVadCountdown(rem);
+      const st = document.querySelector(".stage-status");
+      if (st) st.textContent = `Mendengarkan · ${rem.toFixed(1)}s`;
+      return;
+    }
+    if (method === "vad.no_speech") {
+      store.setVadCountdown(null);
+      store.patch({ sttListening: false, hudState: "standby" });
+      startTypewriter("Maaf, suara belum terdengar jelas. Coba ulangi?");
+      render();
+      return;
+    }
+    if (method === "stt.interim") {
+      store.patch({ interimTranscript: String(params.text ?? ""), sttListening: true });
+      const tr = document.querySelector(".stage-transcript");
+      if (tr) tr.textContent = store.state.interimTranscript;
+      return;
+    }
+    if (method === "stt.error") {
+      store.patch({ sttListening: false, hudState: "standby" });
+      store.pushToast({
+        kind: "warn",
+        title: "Model Suara Belum Siap",
+        message: String(params.message ?? "Unduh model suara lokal terlebih dahulu."),
+      });
+      render();
+      return;
+    }
+    if (method === "stt.final") {
+      const finalTxt = String(params.text ?? "").trim();
+      store.patch({ finalTranscript: finalTxt, interimTranscript: "", sttListening: false });
+      if (finalTxt) {
+        void executeCommand(finalTxt);
+      }
+      return;
+    }
+  }
+
+  if (worker === "audio_wake") {
+    if (method === "audio.fft_frame") {
+      const bands = Array.isArray(params.bands) ? (params.bands as number[]) : store.state.fftBands;
+      const db = typeof params.db === "number" ? params.db : store.state.liveDb;
+      const floor = typeof params.noise_floor_db === "number" ? params.noise_floor_db : store.state.noiseFloorDb;
+      store.patch({ fftBands: bands, liveDb: db, noiseFloorDb: floor });
+      voiceCircle?.update({ bands, hudState: store.state.hudState, pulseSeq: store.state.pulseSeq });
+      return;
+    }
+    if (method === "clap.detected") {
+      showFalseClapBtn = true;
+      store.summon("clap");
+      render();
+      return;
+    }
+    if (method === "trainer.progress") {
+      store.updateTrainer(params as Partial<typeof store.state.trainer>);
+      if (params.phase === "noise_complete") {
+        stopTrainerNoisePoll();
+      }
+      if (drawerOpen && store.state.activeView === "trainer") {
+        render();
+      }
+      return;
+    }
+  }
+
+  if (worker === "automation" && method === "focus.tick") {
+    store.updateFocusState(params as unknown as FocusState);
+    if (drawerOpen && store.state.activeView === "automation") {
+      render();
+    }
+    return;
+  }
+
+  if (method === "reminder.due") {
+    store.pushToast({
+      kind: "reminder",
+      title: "Pengingat",
+      message: String(params.message ?? "Pengingat jatuh tempo"),
+      reminderId: typeof params.id === "number" ? params.id : undefined,
+    });
+    render();
+  }
 }
 
-function focusCommandInput(): void {
-  window.requestAnimationFrame(() => {
-    const el = document.getElementById("command-input") as HTMLInputElement | null;
-    if (el) {
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    }
+function updateCircleOnly(): void {
+  voiceCircle?.update({
+    bands: store.state.fftBands,
+    hudState: store.state.hudState,
+    pulseSeq: store.state.pulseSeq,
   });
 }
 
-async function refreshAllData(): Promise<void> {
-  try {
-    const [settings, workers, actions, cards, telemetry] = await Promise.all([
-      bridge.getSettings(),
-      bridge.getWorkers(),
-      bridge.getActionLog(25),
-      bridge.getVaultCards(12),
-      bridge.getTelemetry(),
-    ]);
-    store.patch({ settings, workers, actions, cards, telemetry });
-  } catch (err) {
-    store.pushToast({
-      kind: "error",
-      title: "Gagal Sinkronisasi Daemon",
-      message: "Tidak dapat terhubung ke backend JARVIS Zero.",
-      errorDetail: err instanceof Error ? err.message : String(err),
-    });
-  }
+// ---------------------------------------------------------------------------
+// Command Execution
+// ---------------------------------------------------------------------------
+async function executeCommand(
+  text: string,
+  confirmed = false,
+  region: CaptureRegion | null = null,
+): Promise<void> {
+  const clean = text.trim();
+  if (!clean) return;
+  cancelAutoClose();
+  micMenuOpen = false;
+  store.markProcessing(clean);
+  startTypewriter("");
+  render();
 
-  try {
-    const status = await bridge.sendAudioRpc<Record<string, unknown>>("audio.get_status");
-    const audioIo = (status.audio_io ?? {}) as Record<string, unknown>;
-    const trainerSnap = (status.trainer ?? {}) as Record<string, unknown>;
-    store.patch({
-      profileLoaded: Boolean(status.profile_loaded),
-      noiseFloorDb: typeof status.noise_floor_db === "number" ? status.noise_floor_db : -48,
-      micAvailable: Boolean(audioIo.mic_available),
-    });
-    store.updateTrainer({
-      state: String(trainerSnap.state ?? "idle"),
-      captured_pairs: Number(trainerSnap.captured_pairs ?? 0),
-      target_pairs: Number(trainerSnap.target_pairs ?? 8),
-      ambient_rms: Number(trainerSnap.ambient_rms ?? 0.005),
-      noise_floor_db: Number(trainerSnap.noise_floor_db ?? -46),
-      profile_saved: Boolean(trainerSnap.profile_saved),
-      similarity_threshold:
-        typeof trainerSnap.similarity_threshold === "number" ? trainerSnap.similarity_threshold : null,
-    });
-    await bridge.sendAudioRpc("audio.set_fft_streaming", { enabled: true });
-  } catch {
-    // audio_wake may still be starting
-  }
-
-  try {
-    const fStatus = await bridge.sendWorkerRpc<FocusState>("automation", "focus.status", {});
-    if (fStatus && fStatus.state) {
-      store.updateFocusState(fStatus);
-    }
-  } catch {
-    // automation worker optional on boot
-  }
-
-  renderShell();
-  focusCommandInput();
-}
-
-async function loadViewData(view: ViewId): Promise<void> {
-  if (view === "knowledge") {
-    try {
-      const [stats, graph] = await Promise.all([
-        bridge.sendWorkerRpc<Record<string, number>>("knowledge", "knowledge.get_stats", {}),
-        bridge.sendWorkerRpc<{ nodes?: KnowledgeGraphNode[]; edges?: KnowledgeGraphEdge[] }>(
-          "knowledge",
-          "knowledge.graph",
-          { include_entities: true },
-        ),
-      ]);
-      knowledgeVm.stats = stats ?? {};
-      knowledgeVm.graph = {
-        nodes: graph.nodes ?? [],
-        edges: graph.edges ?? [],
-      };
-      if (store.state.activeView === "knowledge") renderWorkspaceOnly();
-    } catch {
-      // worker may be offline
-    }
-  } else if (view === "automation") {
-    try {
-      const [fRes, wsRes, rRes, mRes, dRes, runsRes] = await Promise.allSettled([
-        bridge.sendWorkerRpc<FocusState>("automation", "focus.status", {}),
-        bridge.sendWorkerRpc<{ workspaces?: WorkspaceSnapshotItem[] }>("automation", "workspace.list", {}),
-        bridge.sendWorkerRpc<{ rules?: AutomationRuleItem[] }>("automation", "automation.rule_list", {}),
-        bridge.sendWorkerRpc<{ macros?: MacroItem[] }>("productivity", "macro.list", {}),
-        bridge.sendWorkerRpc<{ workflows?: DagWorkflowItem[] }>("automation", "dag.list", {}),
-        bridge.sendWorkerRpc<{ runs?: DagRunItem[] }>("automation", "dag.runs", { limit: 15 }),
-      ]);
-      if (fRes.status === "fulfilled" && fRes.value?.state) store.updateFocusState(fRes.value);
-      if (wsRes.status === "fulfilled") automationVm.workspaces = wsRes.value.workspaces ?? [];
-      if (rRes.status === "fulfilled") automationVm.rules = rRes.value.rules ?? [];
-      if (mRes.status === "fulfilled") automationVm.macros = mRes.value.macros ?? [];
-      if (dRes.status === "fulfilled") automationVm.workflows = dRes.value.workflows ?? [];
-      if (runsRes.status === "fulfilled") {
-        automationVm.runs = runsRes.value.runs ?? [];
-        if (automationVm.runs.length > 0 && !automationVm.lastTrace) {
-          automationVm.lastTrace = automationVm.runs[0] ?? null;
-        }
-      }
-      if (store.state.activeView === "automation") renderWorkspaceOnly();
-    } catch {
-      // ignore
-    }
-  } else if (view === "devtools") {
-    try {
-      const [gitRes, portsRes, procRes, skillsRes, spkRes] = await Promise.allSettled([
-        bridge.sendWorkerRpc<DevToolsViewModel["gitStatus"]>("devtools", "dev.git_status", {}),
-        bridge.sendWorkerRpc<{ ports?: DevToolsViewModel["ports"] }>("devtools", "dev.ports", { limit: 25 }),
-        bridge.sendWorkerRpc<{ processes?: DevToolsViewModel["processes"] }>("devtools", "dev.processes", { limit: 15 }),
-        bridge.listSkills(),
-        bridge.sendAudioRpc<DevToolsViewModel["speakerStatus"]>("speaker.get_status", {}),
-      ]);
-      if (gitRes.status === "fulfilled") devtoolsVm.gitStatus = gitRes.value;
-      if (portsRes.status === "fulfilled") devtoolsVm.ports = portsRes.value.ports ?? [];
-      if (procRes.status === "fulfilled") devtoolsVm.processes = procRes.value.processes ?? [];
-      if (skillsRes.status === "fulfilled") devtoolsVm.skills = skillsRes.value ?? [];
-      if (spkRes.status === "fulfilled" && spkRes.value) devtoolsVm.speakerStatus = spkRes.value;
-      if (store.state.activeView === "devtools") renderWorkspaceOnly();
-    } catch {
-      // ignore
-    }
-  } else if (view === "settings") {
-    try {
-      const res = await bridge.sendWorkerRpc<{ providers?: Record<string, unknown> | OAuthProviderStatus[] }>(
-        "web_oauth",
-        "oauth.status",
-        {},
-      );
-      if (Array.isArray(res.providers)) {
-        oauthProviders = res.providers;
-      } else if (res.providers && typeof res.providers === "object") {
-        oauthProviders = Object.entries(res.providers).map(([provider, info]) => {
-          const obj = (info ?? {}) as Record<string, unknown>;
-          return {
-            provider,
-            connected: obj.connected !== false,
-            expires_at: obj.expires_at ? String(obj.expires_at) : null,
-          };
-        });
-      }
-      if (store.state.activeView === "settings") renderWorkspaceOnly();
-    } catch {
-      // optional
-    }
-  }
-}
-
-function applyCommandResult(
-  cmd: string,
-  res: CommandResult,
-  sourceOverride?: PendingConfirmSource,
-): void {
-  if (Array.isArray(res.cards)) {
-    store.setCards(res.cards);
-  }
-
-  const keepChained = Boolean(res.chained && Array.isArray(res.steps) && res.steps.length > 0);
-
-  if (res.chained && Array.isArray(res.steps) && res.steps.length > 1) {
-    store.setChainedProgress({
-      current: res.steps.length,
-      total: res.steps.length,
-      label: res.action || "Selesai",
-    });
-  }
-
-  if (res.status === "disambiguate" || (res.disambiguate && Array.isArray(res.top_3))) {
-    store.setDisambiguation(cmd, res.top_3 ?? []);
-    return;
-  }
-
-  if (res.status === "slot_filling" || (Array.isArray(res.missing_slots) && res.missing_slots.length > 0)) {
-    const missing = res.missing_slots ?? [];
-    store.setSlotFilling({
-      intent: res.pending_intent ?? res.action ?? "",
-      slotName: missing[0] ?? "nilai",
-      missingSlots: missing,
-      prompt: res.slot_prompt ?? `Lengkapi ${missing[0] ?? "parameter"}:`,
-      slots: res.slots ?? {},
-    });
-    return;
-  }
-
-  if (res.status === "confirm_required" || res.needs_confirm || res.confirm) {
-    const risk = res.confirm?.risk ?? res.risk ?? "high";
-    const summary = res.confirm?.summary ?? res.summary ?? res.message;
-    const confirmCmd = res.confirm?.command ?? cmd;
-    pendingConfirmSource = sourceOverride ?? { type: "command" };
-    store.requestConfirm(risk, summary, confirmCmd);
-    startConfirmCountdown();
-    return;
-  }
-
-  if (res.action === "hide") {
-    store.dismissHud();
-    store.pushToast({
-      kind: "info",
-      title: "HUD Disembunyikan",
-      message: "Kembali ke System Tray (Hijau = Standby).",
-    });
-    return;
-  }
-
-  if (res.action.startsWith("navigate:")) {
-    const target = res.action.slice("navigate:".length);
-    if (VALID_VIEWS.has(target)) {
-      store.setView(target as ViewId);
-      void loadViewData(target as ViewId);
-    }
-    store.markStayIdle(res.message, keepChained);
-    return;
-  }
-
-  store.clearDisambiguation();
-  store.setSlotFilling(null);
-  store.markStayIdle(res.message, keepChained);
-}
-
-async function runCommandText(raw: string): Promise<void> {
-  const cmd = raw.trim();
-  if (!cmd) return;
-  commandDraft = "";
-  const lower = cmd.toLowerCase();
-
-  // Client-side card selection & pinning (Q45 & Q49)
-  const selectMatch = lower.match(/^(?:pilih|buka)\s+(?:nomor|no\.?)\s*(\d+)$/);
-  if (selectMatch) {
-    const n = Number(selectMatch[1]);
-    const card = store.selectCardByOrder(n);
-    if (card) {
-      store.markStayIdle(`Kartu [${n}] dipilih: ${card.title}`);
-      store.pushToast({ kind: "ok", title: `Kartu [${n}] Dipilih`, message: card.title });
-    } else {
-      store.pushToast({ kind: "warn", title: "Tidak Ditemukan", message: `Tidak ada kartu nomor ${n}.` });
-    }
-    renderWorkspaceAndOverlay();
-    return;
-  }
-
-  const pinMatch = lower.match(/^pin\s+(?:nomor|no\.?)\s*(\d+)$/);
-  if (pinMatch) {
-    const n = Number(pinMatch[1]);
-    const target = store.state.cards[n - 1];
-    if (target) {
-      const pinned = store.togglePinCard(target.id);
-      void bridge.toggleVaultPin(target.id).catch(() => undefined);
-      store.markStayIdle(`${target.title} ${pinned ? "dipin sebagai Sticky Holo." : "dilepas dari pin."}`);
-    }
-    renderWorkspaceAndOverlay();
-    return;
-  }
-
-  if (lower === "batal") {
-    if (store.state.pendingConfirm) {
-      stopConfirmTimer();
+  // Voice confirmation shortcut when a dialog is pending
+  if (!confirmed && store.state.pendingConfirm) {
+    const low = clean.toLowerCase();
+    if (/^(?:ya|iya|oke|ok|yes|lanjut|jalankan)$/.test(low)) {
+      const pending = store.state.pendingConfirm;
       store.cancelConfirm();
-      renderWorkspaceAndOverlay();
+      stopConfirmTimer();
+      await executeCommand(pending.command, true, pendingConfirmSource.region ?? null);
+      return;
     }
-    return;
+    if (/^(?:tidak|gak|nggak|batal|cancel|jangan|no)$/.test(low)) {
+      store.cancelConfirm();
+      stopConfirmTimer();
+      store.patch({ hudState: "standby" });
+      startTypewriter("Oke, dibatalkan.");
+      render();
+      return;
+    }
   }
-
-  if (lower === "undo" || lower === "undo terakhir" || lower === "batalin tadi") {
-    await triggerUndo();
-    return;
-  }
-
-  store.markProcessing(cmd);
-  renderWorkspaceAndOverlay();
 
   try {
-    const res = await bridge.executeCommand(cmd);
-    const [actions, cards] = await Promise.all([
-      bridge.getActionLog(25).catch(() => store.state.actions),
-      bridge.getVaultCards(12).catch(() => store.state.cards),
-    ]);
-    store.patch({ actions, cards });
-    applyCommandResult(cmd, res);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    store.markStayIdle(`Gagal menjalankan perintah: ${msg}`);
-    notifyToast("error", "Eksekusi Gagal", msg, msg, cmd);
-  }
-  renderShell();
-  focusCommandInput();
-}
+    const res: CommandResult = await bridge.executeCommand(clean, confirmed, region);
+    const rawRes = res as unknown as Record<string, unknown>;
+    canUndo = Boolean(rawRes.undo_available);
 
-async function triggerUndo(actionId?: number): Promise<void> {
-  try {
-    const res = await bridge.undoLastAction(actionId);
-    const msg = String(res.message ?? (res.undone ? "Aksi terakhir dibatalkan." : "Aksi ini tidak dapat di-undo."));
-    notifyToast(res.undone === false ? "warn" : "ok", "Undo", msg);
-    const [actions, cards] = await Promise.all([
-      bridge.getActionLog(25).catch(() => store.state.actions),
-      bridge.getVaultCards(12).catch(() => store.state.cards),
-    ]);
-    store.patch({ actions, cards });
-    store.markStayIdle(msg);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    notifyToast("error", "Undo Gagal", msg, msg);
-  }
-  renderWorkspaceAndOverlay();
-}
+    if (res.action === "hide") {
+      await bridge.hideHud();
+      store.dismissHud();
+      startTypewriter("");
+      activeCards = [];
+      render();
+      return;
+    }
 
-function renderTelemetryOnly(): void {
-  const slot = document.getElementById("telemetry-slot");
-  if (!slot) return;
-  slot.innerHTML = renderTelemetryStrip(store.state, formatClock());
-  bindTelemetryEvents();
-}
+    if (res.status === "confirm_required" && res.confirm) {
+      pendingConfirmSource = { type: "command", region };
+      store.requestConfirm(res.confirm.risk, res.confirm.summary, res.confirm.command || clean);
+      startTypewriter(res.message || "Perlu konfirmasi sebelum dijalankan.");
+      render();
+      return;
+    }
 
-function renderOverlayOnly(): void {
-  const slot = document.getElementById("overlay-slot");
-  if (!slot) return;
-  slot.innerHTML = `${renderToastsAndConfirm(store.state)}${renderRegionSelector(store.state.regionSelectorMode)}`;
-  bindOverlayEvents();
-}
-
-function renderWorkspaceOnly(): void {
-  const ws = document.getElementById("workspace-slot");
-  if (!ws) {
-    renderShell();
-    return;
-  }
-  arcViz?.destroy();
-  arcViz = null;
-
-  const view = store.state.activeView;
-  if (view === "deck") {
-    ws.innerHTML = renderDeckView(store.state);
-    const canvas = document.getElementById("arc-canvas") as HTMLCanvasElement | null;
-    if (canvas) {
-      arcViz = new ArcVisualizer(canvas, {
-        bands: store.state.fftBands,
-        hudState: store.state.hudState,
-        silenceCountdown: store.state.silenceCountdown,
-        silenceTimeoutS: store.state.settings.silence_timeout_s,
-        pulseSeq: store.state.pulseSeq,
+    if (res.status === "slot_filling" && res.slot_prompt && res.pending_intent) {
+      store.setSlotFilling({
+        intent: res.pending_intent,
+        slotName: res.missing_slots?.[0] ?? "text",
+        missingSlots: res.missing_slots ?? [],
+        prompt: res.slot_prompt,
+        slots: res.slots ?? {},
       });
-      arcViz.start();
+      store.patch({ hudState: "standby" });
+      startTypewriter(res.slot_prompt);
+      render();
+      return;
     }
-    const input = document.getElementById("command-input") as HTMLInputElement | null;
-    if (input) input.value = commandDraft;
-  } else if (view === "knowledge") {
-    ws.innerHTML = renderKnowledgeView(knowledgeVm);
-  } else if (view === "automation") {
-    ws.innerHTML = renderAutomationView(store.state, automationVm);
-  } else if (view === "devtools") {
-    ws.innerHTML = renderDevToolsView(store.state, devtoolsVm);
-  } else if (view === "trainer") {
-    ws.innerHTML = renderClapWizardView(store.state);
-  } else if (view === "workers") {
-    ws.innerHTML = renderWorkersView(store.state, workerLogQuery);
-  } else {
-    ws.innerHTML = renderSettingsView(store.state, oauthProviders);
+
+    if (res.status === "disambiguate" && res.top_3?.length) {
+      store.setDisambiguation(clean, res.top_3);
+      activeCards = (res.cards ?? []) as unknown as RichCardItem[];
+      store.patch({ hudState: "standby" });
+      startTypewriter(res.message || "Aku kurang yakin maksudnya. Pilih salah satu:");
+      render();
+      return;
+    }
+
+    store.clearDisambiguation();
+    store.setSlotFilling(null);
+    store.patch({ hudState: "standby", statusHeadline: "Siap" });
+
+    const incomingCards = (res.cards ?? []) as unknown as RichCardItem[];
+    activeCards = incomingCards.slice(0, 6);
+    startTypewriter(res.message || "Selesai.");
+    render();
+    scheduleAdaptivePostAction(res.action, activeCards.length > 0);
+  } catch (err) {
+    store.patch({ hudState: "standby" });
+    startTypewriter(`Ada kendala: ${String(err)}`);
+    render();
   }
-
-  bindWorkspaceEvents();
-  updateNavActive();
 }
 
-function renderWorkspaceAndOverlay(): void {
-  renderWorkspaceOnly();
-  renderOverlayOnly();
+// ---------------------------------------------------------------------------
+// Data Loading for Drawer / Initial Boot
+// ---------------------------------------------------------------------------
+async function loadBootData(): Promise<void> {
+  try {
+    const [settings, devices, models] = await Promise.all([
+      bridge.getSettings(),
+      bridge.listAudioDevices(),
+      bridge.getModelsStatus().catch(() => null),
+    ]);
+    store.patch({ settings });
+    audioDevices = devices;
+    if (models) modelStatus = models as unknown as ModelStatusSnapshot;
+    const params = new URLSearchParams(window.location.search);
+    if (!settings.onboarding_completed && params.get("skip_onboarding") !== "1") {
+      onboardingOpen = true;
+    }
+  } catch {
+    // Graceful offline preview
+  }
+  render();
 }
 
-function updateNavActive(): void {
-  document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === store.state.activeView);
-  });
+async function loadDrawerData(view: ViewId): Promise<void> {
+  try {
+    if (view === "automation") {
+      const [rt, ws, rulesRes, macrosRes, foc] = await Promise.all([
+        bridge.listRoutines().catch(() => ({ presets: [], routines: [] })),
+        bridge.sendWorkerRpc<{ workspaces?: WorkspaceSnapshotItem[] }>("automation", "workspace.list", {}).catch(() => ({ workspaces: [] })),
+        bridge.sendWorkerRpc<{ rules?: AutomationRuleItem[] }>("automation", "automation.rule_list", {}).catch(() => ({ rules: [] })),
+        bridge.sendWorkerRpc<{ macros?: MacroItem[] }>("productivity", "macro.list", {}).catch(() => ({ macros: [] })),
+        bridge.sendWorkerRpc<FocusState>("automation", "focus.status", {}).catch(() => null),
+      ]);
+      autoVm.presets = (rt.presets ?? []) as unknown as RoutineItem[];
+      autoVm.routines = (rt.routines ?? []) as unknown as RoutineItem[];
+      autoVm.workspaces = ws.workspaces ?? [];
+      autoVm.rules = rulesRes.rules ?? [];
+      autoVm.macros = macrosRes.macros ?? [];
+      if (foc) store.updateFocusState(foc);
+    } else if (view === "knowledge") {
+      const cards = await bridge.getVaultCards(18).catch(() => []);
+      store.patch({ cards });
+      if (!libraryHits.length) {
+        libraryHits = cards as unknown as RichCardItem[];
+      }
+    } else if (view === "settings") {
+      const [workers, oa] = await Promise.all([
+        bridge.getWorkers().catch(() => []),
+        bridge.sendWorkerRpc<{ providers?: OAuthProviderStatus[] }>("web_oauth", "oauth.status", {}).catch(() => ({ providers: [] })),
+      ]);
+      store.patch({ workers });
+      oauthProviders = oa.providers ?? [];
+    }
+  } catch {
+    // Keep current UI state on transient error
+  }
+  render();
 }
 
-function renderShell(): void {
-  const app = document.getElementById("app");
-  if (!app) return;
-  arcViz?.destroy();
-  arcViz = null;
+function stopTrainerNoisePoll(): void {
+  if (trainerNoiseTimer !== null) {
+    window.clearInterval(trainerNoiseTimer);
+    trainerNoiseTimer = null;
+  }
+}
 
-  const navItems: { id: ViewId; label: string; ic: Parameters<typeof icon>[0] }[] = [
-    { id: "deck", label: "Command Deck", ic: "arc" },
-    { id: "knowledge", label: "Knowledge", ic: "brain" },
-    { id: "automation", label: "Automation", ic: "zap" },
-    { id: "devtools", label: "Dev & Skills", ic: "code" },
-    { id: "trainer", label: "Clap Trainer", ic: "clap" },
-    { id: "workers", label: "Workers & Log", ic: "layers" },
-    { id: "settings", label: "Settings", ic: "settings" },
-  ];
+// ---------------------------------------------------------------------------
+// Library / Unified Vault & Knowledge View (Clean Glass Style)
+// ---------------------------------------------------------------------------
+function renderLibraryView(): string {
+  const cards = libraryHits.length ? libraryHits : (store.state.cards as unknown as RichCardItem[]);
+  return `
+    <div class="section-heading">
+      <div>
+        <h1 class="view-title">Perpustakaan &amp; File</h1>
+        <p class="muted-text">Cari dokumen Vault, gambar, dan tanya isi catatanmu 100% lokal.</p>
+      </div>
+      <button id="btn-lib-reindex" class="btn btn-sm" type="button"${libraryBusy ? " disabled" : ""}>
+        ${icon("refresh")}<span>${libraryBusy ? "Mengindeks..." : "Perbarui Indeks"}</span>
+      </button>
+    </div>
 
-  app.innerHTML = `
-    <div class="hud-frame">
-      <div class="hud-corner-accent tl"></div>
-      <div class="hud-corner-accent tr"></div>
-      <div class="hud-corner-accent bl"></div>
-      <div class="hud-corner-accent br"></div>
+    <form id="lib-search-form" style="display:flex;gap:8px;flex-wrap:wrap">
+      <input
+        id="lib-search-input"
+        class="input"
+        style="flex:1;min-width:220px"
+        type="text"
+        value="${esc(libraryQuery)}"
+        placeholder="Cari file atau tanyakan isi catatanmu..."
+      />
+      <button class="btn btn-primary btn-sm" type="submit">${icon("search")}<span>Cari &amp; Tanya</span></button>
+    </form>
 
-      <div id="telemetry-slot">${renderTelemetryStrip(store.state, formatClock())}</div>
+    ${
+      libraryAnswer
+        ? `<section class="glass-panel">
+            <h2 class="section-title" style="font-size:15px">Ringkasan Jawaban Lokal</h2>
+            <p style="margin:0;line-height:1.55;font-size:14px">${esc(libraryAnswer)}</p>
+            ${
+              libraryCitations.length
+                ? `<div class="row-wrap">${libraryCitations
+                    .map(
+                      (c) => `<span class="pill-btn" style="font-size:11.5px">[${c.index}] ${esc(c.file_path.split(/[\\/]/).pop() ?? c.file_path)}</span>`,
+                    )
+                    .join("")}</div>`
+                : ""
+            }
+          </section>`
+        : ""
+    }
 
-      <div class="hud-body">
-        <nav class="nav-rail" aria-label="Navigasi utama">
-          <div class="nav-list">
-            ${navItems
+    <div class="routine-grid">
+      ${
+        cards.length
+          ? cards
+              .slice(0, 12)
               .map(
-                (item) => `
-                <button class="nav-item${store.state.activeView === item.id ? " active" : ""}" type="button" data-view="${item.id}">
-                  ${icon(item.ic)}
-                  <span>${item.label}</span>
-                </button>
+                (c, i) => `
+                <article class="routine-card" style="cursor:pointer" data-action="open-lib-card" data-card-idx="${i}">
+                  <div class="section-heading">
+                    <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.title)}</strong>
+                    <span class="muted-text" style="font-size:11px">${esc(c.category || "file")}</span>
+                  </div>
+                  <div class="muted-text" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.snippet || c.path || "")}</div>
+                </article>
               `,
               )
-              .join("")}
-          </div>
-          <div class="nav-footer">
-            <span class="tabular">${esc(store.state.settings.fallback_hotkey)}</span>
-            <span>Prok-Prok 2x Wake</span>
-            <span>Offline Zero-LLM</span>
-          </div>
-        </nav>
+              .join("")
+          : `<p class="muted-text">Belum ada file terindeks di Vault lokal.</p>`
+      }
+    </div>
+  `;
+}
 
-        <main id="workspace-slot" class="workspace-main"></main>
+// ---------------------------------------------------------------------------
+// Advanced Section inside Settings (Workers diagnostics only when expanded)
+// ---------------------------------------------------------------------------
+function renderAdvancedDiagnostics(): string {
+  const workers = store.state.workers;
+  return `
+    <div class="glass-panel">
+      <h3 class="section-title" style="font-size:14.5px">Status Worker Internal (${workers.length})</h3>
+      ${
+        workers.length
+          ? `<table class="simple-table">
+              <thead><tr><th>Worker</th><th>Fase</th><th>Status</th><th>Aksi</th></tr></thead>
+              <tbody>
+                ${workers
+                  .map(
+                    (w) => `<tr>
+                      <td><code>${esc(w.name)}</code></td>
+                      <td>${esc(w.phase)}</td>
+                      <td>${esc(w.state)}</td>
+                      <td><button class="btn btn-sm btn-ghost" type="button" data-action="restart-worker" data-worker="${esc(w.name)}">Restart</button></td>
+                    </tr>`,
+                  )
+                  .join("")}
+              </tbody>
+            </table>`
+          : `<p class="muted-text">Daftar worker dimuat saat membuka Pengaturan.</p>`
+      }
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// Quick Look & Folder Peek Modal
+// ---------------------------------------------------------------------------
+function renderQuickLookModal(): string {
+  if (!quickLookCard) return "";
+  const isFolder = quickLookCard.card_kind === "folder" || quickLookCard.category === "vault" || quickLookCard.is_dir;
+  const path = String(quickLookCard.path ?? "");
+  const isImg = quickLookCard.card_kind === "image" || /\.(png|jpe?g|webp|gif)$/i.test(path);
+
+  return `
+    <div id="quicklook-backdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Preview cepat">
+      <div class="modal-card">
+        <div class="section-heading">
+          <h2 class="section-title">${esc(quickLookCard.title)}</h2>
+          <button id="btn-close-quicklook" class="icon-btn" type="button" aria-label="Tutup preview">${icon("close")}</button>
+        </div>
+        ${
+          isImg
+            ? `<img class="quicklook-image" src="${esc(`/api/file/preview?path=${encodeURIComponent(path)}`)}" alt="${esc(quickLookCard.title)}" />`
+            : isFolder
+              ? `<div class="step-block-list">
+                  ${
+                    folderPeekItems.length
+                      ? folderPeekItems
+                          .map(
+                            (it) => `<div class="step-block" style="justify-content:space-between">
+                              <div class="row-wrap">${icon(it.is_dir ? "folder" : "layers")}<span>${esc(it.name)}</span></div>
+                              <span class="muted-text tabular" style="font-size:12px">${it.is_dir ? "Folder" : formatBytes(it.size_bytes)}</span>
+                            </div>`,
+                          )
+                          .join("")
+                      : `<p class="muted-text">Folder kosong atau tidak dapat dibaca.</p>`
+                  }
+                </div>`
+              : `<pre class="code-block">${esc(quickLookCard.snippet || quickLookCard.subtitle || path)}</pre>`
+        }
+        <div class="row-wrap" style="justify-content:flex-end">
+          ${isImg ? `<button id="btn-ql-ocr" class="btn btn-sm" type="button">${icon("eye")}<span>Baca Teks (OCR)</span></button>` : ""}
+          ${path ? `<button id="btn-ql-open" class="btn btn-primary btn-sm" type="button">${icon("external")}<span>Buka di Sistem</span></button>` : ""}
+        </div>
       </div>
-      <div id="overlay-slot"></div>
+    </div>
+  `;
+}
+
+// ---------------------------------------------------------------------------
+// Detached Sticky Holo Window Mode (?sticky=1)
+// ---------------------------------------------------------------------------
+function renderStickyMode(app: HTMLElement): void {
+  const params = new URLSearchParams(window.location.search);
+  const title = params.get("title") ?? "Sticky Card";
+  const content = params.get("content") ?? "";
+  app.innerHTML = `
+    <div class="sticky-window-shell">
+      <div class="sticky-window-head">
+        <span>${esc(title)}</span>
+        <button id="btn-sticky-close" class="icon-btn" type="button" style="height:28px;min-width:28px;padding:0" aria-label="Tutup sticky">${icon("close")}</button>
+      </div>
+      <div class="sticky-window-body">${esc(content)}</div>
+    </div>
+  `;
+  document.getElementById("btn-sticky-close")?.addEventListener("click", () => {
+    window.close();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Main Render
+// ---------------------------------------------------------------------------
+function render(): void {
+  const app = document.getElementById("app");
+  if (!app) return;
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("sticky")) {
+    voiceCircle?.dispose();
+    voiceCircle = null;
+    renderStickyMode(app);
+    return;
+  }
+
+  let bodyHtml = "";
+  if (onboardingOpen) {
+    bodyHtml = renderOnboardingView({
+      audioDevices,
+      selectedMicIndex: store.state.settings.mic_device_index ?? null,
+      selectedModel: (store.state.settings.stt_model as "tiny" | "base" | "small" | "medium") || "small",
+      modelStatus,
+      liveLevel: 0,
+    });
+  } else {
+    bodyHtml = renderStageView(store.state, {
+      displayResponse,
+      isTyping,
+      cards: activeCards,
+      showFalseClapBtn,
+      canUndo,
+      sttModelReady: Boolean(modelStatus?.stt_ready ?? false),
+      micMenuOpen,
+      audioDevices,
+      selectedMicIndex: store.state.settings.mic_device_index ?? null,
+    });
+  }
+
+  let drawerHtml = "";
+  if (drawerOpen) {
+    const view = store.state.activeView;
+    let content = "";
+    if (view === "automation") content = renderAutomationView(store.state, autoVm);
+    else if (view === "knowledge") content = renderLibraryView();
+    else if (view === "trainer") content = renderClapWizardView(store.state);
+    else content = renderSettingsView(store.state, oauthProviders, renderAdvancedDiagnostics());
+    drawerHtml = renderGlassDrawer(view, content);
+  }
+
+  const toastsHtml = store.state.toasts.length
+    ? `<div class="toast-stack" aria-live="polite">
+        ${store.state.toasts
+          .map(
+            (t) => `<div class="jarvis-toast ${esc(t.kind)}">
+              <div class="toast-head">
+                <span>${esc(t.title)}</span>
+                <button class="icon-btn" style="height:24px;min-width:24px;padding:0" type="button" data-action="dismiss-toast" data-toast-id="${esc(t.id)}" aria-label="Tutup notifikasi">${icon("close")}</button>
+              </div>
+              <div class="muted-text">${esc(t.message)}</div>
+            </div>`,
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  const regionHtml = store.state.regionSelectorMode ? renderRegionSelector(store.state.regionSelectorMode) : "";
+
+  app.innerHTML = `
+    <div id="jarvis-overlay" class="jarvis-overlay">
+      ${bodyHtml}
+      ${drawerHtml}
+      ${renderQuickLookModal()}
+      ${regionHtml}
+      ${toastsHtml}
     </div>
   `;
 
-  document.querySelectorAll<HTMLButtonElement>(".nav-item").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.view as ViewId;
-      const leavingTrainer = store.state.activeView === "trainer" && target !== "trainer";
-      if (leavingTrainer && store.state.trainer.state !== "idle") {
-        void bridge.sendAudioRpc("trainer.cancel");
-      }
-      store.setView(target);
-      renderWorkspaceAndOverlay();
-      void loadViewData(target);
+  // Mount or update fluid organic Voice Circle canvas
+  const canvas = document.getElementById("voice-circle-canvas") as HTMLCanvasElement | null;
+  if (canvas) {
+    voiceCircle?.dispose();
+    voiceCircle = new VoiceCircle(canvas);
+    voiceCircle.update({
+      bands: store.state.fftBands,
+      hudState: store.state.hudState,
+      pulseSeq: store.state.pulseSeq,
     });
-  });
+  } else {
+    voiceCircle?.dispose();
+    voiceCircle = null;
+  }
 
-  bindTelemetryEvents();
-  renderWorkspaceAndOverlay();
+  bindEvents();
 }
 
-function bindTelemetryEvents(): void {
-  document.getElementById("btn-telemetry-focus")?.addEventListener("click", () => {
-    store.setView("automation");
-    store.setSubTab("automation", "focus");
-    renderWorkspaceAndOverlay();
-    void loadViewData("automation");
-  });
-
-  document.getElementById("btn-toggle-mute")?.addEventListener("click", async () => {
-    try {
-      const muted = await bridge.toggleMicMute();
-      store.patch({ settings: { ...store.state.settings, mic_muted: muted } });
-      store.pushToast({
-        kind: "info",
-        title: muted ? "Mikrofon Dibisukan" : "Mikrofon Aktif",
-        message: muted ? "Deteksi tepuk tangan dijeda." : "Siap mendengar tepuk 2x.",
-      });
-      renderTelemetryOnly();
-      renderOverlayOnly();
-    } catch (err) {
-      store.pushToast({ kind: "error", title: "Mute gagal", message: String(err) });
-      renderOverlayOnly();
-    }
-  });
-
-  document.getElementById("btn-close-hud")?.addEventListener("click", async () => {
-    arcViz?.destroy();
-    arcViz = null;
-    await bridge.hideHud();
-    store.dismissHud();
-    store.pushToast({
-      kind: "info",
-      title: "HUD Disembunyikan",
-      message: "Kembali ke System Tray. Tekan Ctrl+Alt+Space atau tepuk 2x untuk membuka.",
-    });
-    renderOverlayOnly();
-  });
-}
-
-function bindOverlayEvents(): void {
-  document.getElementById("btn-confirm-yes")?.addEventListener("click", () => {
-    stopConfirmTimer();
-    const cmd = store.state.pendingConfirm?.command ?? "";
-    store.patch({ pendingConfirm: null, hudState: "stay_idle" });
-    void executeConfirmed(cmd);
-  });
-
-  document.getElementById("btn-confirm-cancel")?.addEventListener("click", () => {
-    stopConfirmTimer();
-    const cmd = store.state.pendingConfirm?.command ?? "";
-    const source = pendingConfirmSource;
-    pendingConfirmSource = { type: "command" };
-    if (cmd && source.type !== "dev_script") {
-      void bridge.confirmCommand(cmd, false).catch(() => undefined);
-    }
-    store.cancelConfirm();
-    renderWorkspaceAndOverlay();
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='dismiss-toast']").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.toastId;
-      if (id) store.dismissToast(id);
-      renderOverlayOnly();
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='reminder-snooze']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const rid = Number(btn.dataset.reminderId);
-      const minutes = Number(btn.dataset.minutes ?? 5);
-      const tid = btn.dataset.toastId;
-      try {
-        await bridge.sendWorkerRpc("productivity", "reminder.snooze", { id: rid, minutes });
-        if (tid) store.dismissToast(tid);
-        notifyToast("ok", "Pengingat Ditunda", `Snooze ${minutes} menit.`);
-      } catch (err) {
-        notifyToast("error", "Gagal Snooze", String(err), String(err));
-      }
-      renderOverlayOnly();
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='reminder-complete']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const rid = Number(btn.dataset.reminderId);
-      const tid = btn.dataset.toastId;
-      try {
-        await bridge.sendWorkerRpc("productivity", "reminder.complete", { id: rid });
-        if (tid) store.dismissToast(tid);
-        notifyToast("ok", "Pengingat Selesai", "Ditandai selesai.");
-      } catch (err) {
-        notifyToast("error", "Gagal Menyelesaikan", String(err), String(err));
-      }
-      renderOverlayOnly();
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='reminder-open']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const path = btn.dataset.path ?? "";
-      if (!path) return;
-      try {
-        const analysis = await bridge.sendWorkerRpc<Record<string, unknown>>(
-          "productivity",
-          "ask_file.analyze",
-          { path },
-        );
-        store.patch({ askFileResult: analysis });
-        store.setView("deck");
-        renderWorkspaceAndOverlay();
-      } catch (err) {
-        notifyToast("error", "Gagal Membuka File", String(err), String(err));
-        renderOverlayOnly();
-      }
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='retry-cmd']").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const cmd = btn.dataset.cmd ?? "";
-      const tid = btn.dataset.toastId;
-      if (tid) store.dismissToast(tid);
-      if (cmd) void runCommandText(cmd);
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='copy-error']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(btn.dataset.err ?? "");
-        store.pushToast({ kind: "ok", title: "Disalin", message: "Detail error disalin ke clipboard." });
-      } catch {
-        store.pushToast({ kind: "warn", title: "Clipboard dibatasi", message: btn.dataset.err ?? "" });
-      }
-      renderOverlayOnly();
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='goto-settings']").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      store.setView("settings");
-      renderWorkspaceAndOverlay();
-      void loadViewData("settings");
-    });
-  });
-
+// ---------------------------------------------------------------------------
+// Event Wiring
+// ---------------------------------------------------------------------------
+function bindEvents(): void {
+  // Region selector overlay
   if (store.state.regionSelectorMode) {
     const mode = store.state.regionSelectorMode;
     bindRegionSelector(
-      async (rect) => {
+      (region) => {
         store.closeRegionSelector();
-        renderOverlayOnly();
-        try {
-          if (mode === "screenshot") {
-            const res = await bridge.executeCommand("screenshot area", false, rect);
-            applyCommandResult("screenshot area", res, { type: "command", region: rect });
-            const [actions, cards] = await Promise.all([
-              bridge.getActionLog(25).catch(() => store.state.actions),
-              bridge.getVaultCards(12).catch(() => store.state.cards),
-            ]);
-            store.patch({ actions, cards });
-            notifyToast("ok", "Screenshot Area Disimpan", res.message || "Tangkapan layar disimpan ke Vault.");
-          } else if (mode === "ocr") {
-            const res = await bridge.sendWorkerRpc<{ text?: string }>("vision", "ocr.read_screen", {
-              mode: "region",
-              region: rect,
-            });
-            store.markStayIdle(res.text ? `OCR: ${res.text.slice(0, 120)}` : "OCR selesai (kosong).");
-          } else {
-            const res = await bridge.sendWorkerRpc<{ codes?: Array<{ text: string }> }>("vision", "qr.scan", {
-              mode: "region",
-              region: rect,
-            });
-            const first = res.codes?.[0]?.text;
-            store.markStayIdle(first ? `QR: ${first}` : "Tidak ada QR terdeteksi pada area.");
-          }
-        } catch (err) {
-          notifyToast("error", "Capture Area Gagal", String(err), String(err));
-        }
-        renderWorkspaceAndOverlay();
+        const cmd = mode === "ocr" ? "baca layar" : mode === "qr" ? "scan qr" : "screenshot area";
+        void executeCommand(cmd, true, region);
       },
       () => {
         store.closeRegionSelector();
-        renderOverlayOnly();
+        render();
       },
     );
   }
-}
 
-function bindWorkspaceEvents(): void {
-  // Sub-tabs (Automation & DevTools)
-  document.querySelectorAll<HTMLButtonElement>("[data-subtab-domain]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const domain = btn.dataset.subtabDomain as "automation" | "devtools";
-      const tab = btn.dataset.subtab as AutomationSubTab | DevToolsSubTab;
-      store.setSubTab(domain, tab);
-      renderWorkspaceAndOverlay();
+  // Click empty backdrop to close overlay (only on dark background areas, never on interactive elements)
+  document.querySelectorAll("[data-backdrop-close='1']").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if (e.target === el && bridge.isTauri && !drawerOpen && !onboardingOpen && !quickLookCard) {
+        void bridge.hideHud();
+      } else if (e.target === el && micMenuOpen) {
+        micMenuOpen = false;
+        render();
+      }
     });
   });
 
-  // Deck events
-  const cmdInput = document.getElementById("command-input") as HTMLInputElement | null;
-  cmdInput?.addEventListener("input", () => {
-    commandDraft = cmdInput.value;
+  // Top utility cluster
+  document.getElementById("btn-mic-picker")?.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    micMenuOpen = !micMenuOpen;
+    if (micMenuOpen) audioDevices = await bridge.listAudioDevices();
+    render();
   });
 
-  document.getElementById("command-form")?.addEventListener("submit", async (e) => {
+  document.querySelectorAll("[data-action='select-mic']").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const raw = (btn as HTMLElement).dataset.micIndex ?? "";
+      const idx = raw === "" ? null : Number(raw);
+      await bridge.selectAudioDevice(idx).catch(() => {});
+      store.patch({ settings: { ...store.state.settings, mic_device_index: idx } });
+      micMenuOpen = false;
+      store.pushToast({ kind: "ok", title: "Mikrofon Diganti", message: "Perangkat input diperbarui." });
+      render();
+    });
+  });
+
+  document.getElementById("btn-quick-mute")?.addEventListener("click", async () => {
+    const muted = await bridge.toggleMicMute().catch(() => !store.state.settings.mic_muted);
+    store.patch({ settings: { ...store.state.settings, mic_muted: muted } });
+    render();
+  });
+
+  document.getElementById("btn-open-drawer")?.addEventListener("click", () => {
+    cancelAutoClose();
+    micMenuOpen = false;
+    drawerOpen = true;
+    const view =
+      store.state.activeView === "automation" ||
+      store.state.activeView === "knowledge" ||
+      store.state.activeView === "trainer" ||
+      store.state.activeView === "settings"
+        ? store.state.activeView
+        : "automation";
+    store.setView(view);
+    void loadDrawerData(view);
+    render();
+  });
+
+  document.getElementById("btn-close-overlay")?.addEventListener("click", () => {
+    cancelAutoClose();
+    void bridge.hideHud();
+  });
+
+  // Voice Circle click toggles real listening / flush
+  document.getElementById("btn-voice-circle")?.addEventListener("click", async () => {
+    cancelAutoClose();
+    if (!modelStatus?.stt_ready) {
+      onboardingOpen = true;
+      render();
+      return;
+    }
+    if (store.state.sttListening) {
+      await bridge.flushStt().catch(() => {});
+    } else {
+      store.patch({ sttListening: true, hudState: "listening", interimTranscript: "" });
+      await bridge.startSttListening().catch(() => {});
+      render();
+    }
+  });
+
+  // Contextual pills
+  document.getElementById("btn-open-onboarding-models")?.addEventListener("click", () => {
+    onboardingOpen = true;
+    render();
+  });
+  document.getElementById("btn-undo-last")?.addEventListener("click", async () => {
+    const res = await bridge.undoLastAction().catch(() => null);
+    if (res) {
+      canUndo = false;
+      startTypewriter(String(res.message || "Aksi terakhir dibatalkan."));
+      render();
+    }
+  });
+  document.getElementById("btn-mark-false-clap")?.addEventListener("click", async () => {
+    const res = await bridge.markFalseTrigger().catch(() => ({ message: "Gagal menandai." }));
+    showFalseClapBtn = false;
+    store.pushToast({ kind: "ok", title: "Blacklist Diperbarui", message: res.message || "Pola diblokir." });
+    render();
+  });
+
+  // Command input
+  document.getElementById("command-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    const val = (document.getElementById("command-input") as HTMLInputElement | null)?.value ?? "";
-    await runCommandText(val);
-  });
-
-  document.getElementById("btn-stt-listen")?.addEventListener("click", async () => {
-    try {
-      if (store.state.sttListening) {
-        const res = await bridge.flushStt();
-        const finalObj = (res.final ?? null) as { text?: string } | null;
-        store.patch({ sttListening: false, silenceCountdown: null });
-        if (finalObj?.text) {
-          await runCommandText(finalObj.text);
-          return;
-        }
-      } else {
-        await bridge.startSttListening();
-        store.patch({ sttListening: true, hudState: "listening", statusHeadline: "Mendengarkan suara (VAD 2.0s)" });
-      }
-    } catch (err) {
-      notifyToast("error", "STT Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("btn-sim-clap")?.addEventListener("click", async () => {
-    try {
-      if (store.state.trainer.state !== "idle") {
-        await bridge.sendAudioRpc("trainer.cancel");
-      }
-      await bridge.sendAudioRpc("audio.inject_test_double_clap", { interval_ms: 280 });
-    } catch (err) {
-      notifyToast("error", "Simulasi Gagal", String(err), String(err));
-      renderOverlayOnly();
-    }
+    const inp = document.getElementById("command-input") as HTMLInputElement | null;
+    const val = inp?.value.trim() ?? "";
+    if (!val) return;
+    inp!.value = "";
+    void executeCommand(val);
   });
 
   document.getElementById("btn-region-shot")?.addEventListener("click", () => {
+    cancelAutoClose();
     store.openRegionSelector("screenshot");
-    renderOverlayOnly();
+    render();
   });
 
-  document.getElementById("btn-undo-last")?.addEventListener("click", () => {
-    void triggerUndo();
+  // Inline confirm dialog
+  document.getElementById("btn-confirm-cancel")?.addEventListener("click", () => {
+    const pending = store.state.pendingConfirm;
+    store.cancelConfirm();
+    stopConfirmTimer();
+    if (pending) {
+      void bridge.confirmCommand(pending.command, false, pendingConfirmSource.region ?? null).catch(() => {});
+    }
+    store.patch({ hudState: "standby" });
+    startTypewriter("Dibatalkan.");
+    render();
+  });
+  document.getElementById("btn-confirm-approve")?.addEventListener("click", () => {
+    const pending = store.state.pendingConfirm;
+    if (!pending) return;
+    store.cancelConfirm();
+    stopConfirmTimer();
+    void executeCommand(pending.command, true, pendingConfirmSource.region ?? null);
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-action='pick-disambig']").forEach((btn) => {
+  // Disambiguation chips
+  document.querySelectorAll("[data-action='pick-disambig']").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const choice = Number(btn.dataset.choice ?? 1);
-      try {
-        const res = await bridge.resolveDisambiguation(choice);
-        store.clearDisambiguation();
-        applyCommandResult(`pilihan-${choice}`, res, { type: "disambiguate", choice });
-      } catch (err) {
-        notifyToast("error", "Klarifikasi Gagal", String(err), String(err));
+      const choice = Number((btn as HTMLElement).dataset.choice ?? "1");
+      const res = await bridge.resolveDisambiguation(choice).catch(() => null);
+      store.clearDisambiguation();
+      if (res) {
+        startTypewriter(res.message || "Selesai.");
+        activeCards = (res.cards ?? []) as unknown as RichCardItem[];
       }
-      renderWorkspaceAndOverlay();
+      render();
     });
   });
 
-  document.getElementById("btn-clear-disambig")?.addEventListener("click", () => {
-    store.clearDisambiguation();
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("btn-clear-slot")?.addEventListener("click", () => {
-    store.setSlotFilling(null);
-    renderWorkspaceAndOverlay();
-  });
-
+  // Slot filling form
   document.getElementById("slot-fill-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const sf = store.state.slotFilling;
-    const val = (document.getElementById("slot-fill-input") as HTMLInputElement | null)?.value.trim() ?? "";
-    if (!sf || !val) return;
-    try {
-      const res = await bridge.fillSlot(sf.intent, sf.slotName, val, sf.slots);
-      applyCommandResult(`${sf.intent}:${val}`, res, {
-        type: "fill_slot",
-        intent: sf.intent,
-        slotName: sf.slotName,
-        value: val,
-        slots: sf.slots,
-      });
-    } catch (err) {
-      notifyToast("error", "Pengisian Slot Gagal", String(err), String(err));
+    const inp = document.getElementById("slot-fill-input") as HTMLInputElement | null;
+    if (!sf || !inp?.value.trim()) return;
+    const res = await bridge.fillSlot(sf.intent, sf.slotName, inp.value.trim(), sf.slots).catch(() => null);
+    store.setSlotFilling(null);
+    if (res) {
+      startTypewriter(res.message || "Selesai.");
+      activeCards = (res.cards ?? []) as unknown as RichCardItem[];
     }
-    renderWorkspaceAndOverlay();
+    render();
   });
 
-  document.getElementById("btn-close-askfile")?.addEventListener("click", () => {
-    store.patch({ askFileResult: null });
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("btn-banner-train")?.addEventListener("click", () => {
-    store.setView("trainer");
-    renderWorkspaceAndOverlay();
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='copy-card']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const p = btn.dataset.cardPath ?? "";
-      try {
-        await navigator.clipboard.writeText(p);
-      } catch {
-        // Fallback ignored
-      }
-      store.pushToast({ kind: "ok", title: "Path Disalin", message: p });
-      renderOverlayOnly();
+  // Large interactive result cards
+  document.querySelectorAll("[data-action='copy-result-card']").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const idx = Number((btn as HTMLElement).dataset.cardIdx ?? "0");
+      const card = activeCards[idx];
+      if (!card) return;
+      const payload = String(card.path || card.url || card.snippet || card.title);
+      await navigator.clipboard?.writeText(payload).catch(() => {});
+      store.pushToast({ kind: "ok", title: "Disalin", message: card.title });
+      render();
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-action='pin-card']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = Number(btn.dataset.cardId);
-      store.togglePinCard(id);
-      try {
-        await bridge.toggleVaultPin(id);
-      } catch {
-        // Keep optimistic UI
-      }
-      renderWorkspaceAndOverlay();
+  document.querySelectorAll("[data-action='pin-result-card']").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const idx = Number((btn as HTMLElement).dataset.cardIdx ?? "0");
+      const card = activeCards[idx];
+      if (!card) return;
+      await bridge.openStickyCard({
+        id: String(card.id),
+        title: card.title,
+        content: String(card.snippet || card.subtitle || card.path || card.title),
+        category: String(card.category || "sticky"),
+        path: card.path,
+      });
+      store.pushToast({ kind: "ok", title: "Disematkan", message: `${card.title} dipin ke layar.` });
+      render();
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-action='sticky-card']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = String(btn.dataset.cardId ?? Date.now());
-      const title = btn.dataset.cardTitle ?? "Sticky Holo";
-      const path = btn.dataset.cardPath ?? "";
-      const category = btn.dataset.cardCategory ?? "vault";
-      const card = { id, title, content: path || title, category, path };
-      store.addStickyCard(card);
-      try {
-        await bridge.openStickyCard(card);
-      } catch {
-        // Browser dock displays sticky card
+  document.querySelectorAll("[data-action='open-result-card']").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const idx = Number((el as HTMLElement).dataset.cardIdx ?? "0");
+      const card = activeCards[idx];
+      if (!card) return;
+      if (card.command) {
+        await executeCommand(card.command);
+        return;
       }
-      renderWorkspaceAndOverlay();
+      if (card.card_kind === "folder" && card.path) {
+        quickLookCard = card;
+        const peek = await bridge.peekFolder(card.path).catch(() => ({ path: card.path!, items: [] }));
+        folderPeekItems = peek.items as typeof folderPeekItems;
+        render();
+        return;
+      }
+      if (card.card_kind === "image" && card.path) {
+        quickLookCard = card;
+        render();
+        return;
+      }
+      if (card.url || (card.path && card.path.startsWith("http"))) {
+        window.open(String(card.url || card.path), "_blank", "noopener");
+        return;
+      }
+      if (card.path) {
+        await bridge.openLocalPath(card.path).catch(() => {
+          quickLookCard = card;
+          render();
+        });
+      }
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-action='close-sticky']").forEach((btn) => {
+  // Quick Look modal controls
+  document.getElementById("btn-close-quicklook")?.addEventListener("click", () => {
+    quickLookCard = null;
+    render();
+  });
+  document.getElementById("quicklook-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      quickLookCard = null;
+      render();
+    }
+  });
+  document.getElementById("btn-ql-open")?.addEventListener("click", async () => {
+    if (quickLookCard?.path) {
+      await bridge.openLocalPath(quickLookCard.path).catch(() => {});
+    }
+  });
+  document.getElementById("btn-ql-ocr")?.addEventListener("click", async () => {
+    const p = quickLookCard?.path;
+    quickLookCard = null;
+    if (p) await executeCommand(`baca teks dari ${p}`);
+  });
+
+  // Drawer navigation
+  document.getElementById("btn-close-drawer")?.addEventListener("click", () => {
+    drawerOpen = false;
+    render();
+  });
+  document.getElementById("drawer-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      drawerOpen = false;
+      render();
+    }
+  });
+  document.querySelectorAll(".drawer-nav-item[data-view]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const id = btn.dataset.stickyId;
-      if (id) store.removeStickyCard(id);
-      renderWorkspaceAndOverlay();
+      const view = (btn as HTMLElement).dataset.view as ViewId;
+      store.setView(view);
+      void loadDrawerData(view);
+      render();
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-action='ask-card']").forEach((btn) => {
+  // Onboarding events
+  document.getElementById("onb-mic-select")?.addEventListener("change", async (e) => {
+    const raw = (e.target as HTMLSelectElement).value;
+    const idx = raw === "" ? null : Number(raw);
+    await bridge.selectAudioDevice(idx).catch(() => {});
+    store.patch({ settings: { ...store.state.settings, mic_device_index: idx } });
+  });
+  document.getElementById("onb-model-select")?.addEventListener("change", (e) => {
+    const val = (e.target as HTMLSelectElement).value as JarvisSettings["stt_model"];
+    store.patch({ settings: { ...store.state.settings, stt_model: val } });
+  });
+  document.getElementById("btn-onb-download")?.addEventListener("click", async () => {
+    const res = await bridge.downloadModels(store.state.settings.stt_model || "small", true).catch((err) => {
+      store.pushToast({ kind: "error", title: "Gagal Mengunduh", message: String(err) });
+      return null;
+    });
+    if (res) modelStatus = res as unknown as ModelStatusSnapshot;
+    render();
+  });
+  document.getElementById("btn-onb-trainer")?.addEventListener("click", () => {
+    onboardingOpen = false;
+    drawerOpen = true;
+    store.setView("trainer");
+    render();
+  });
+  document.getElementById("btn-onb-finish")?.addEventListener("click", async () => {
+    const next = { ...store.state.settings, onboarding_completed: true };
+    store.patch({ settings: next });
+    await bridge.updateSettings(next).catch(() => {});
+    onboardingOpen = false;
+    render();
+  });
+
+  // Automation events (simple v2)
+  document.querySelectorAll("[data-action='run-preset-routine']").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const path = btn.dataset.cardPath ?? "";
-      if (!path) return;
-      try {
-        const res = await bridge.sendWorkerRpc<Record<string, unknown>>(
-          "productivity",
-          "ask_file.analyze",
-          { path },
-        );
-        store.patch({ askFileResult: res });
-      } catch (err) {
-        notifyToast("error", "Analisa File Gagal", String(err), String(err));
-      }
-      renderWorkspaceAndOverlay();
+      const name = (btn as HTMLElement).dataset.name ?? "";
+      const res = await bridge.runPresetRoutine(name).catch(() => null);
+      if (res) store.pushToast({ kind: "ok", title: name, message: String(res.summary ?? "Dijalankan.") });
+      void loadDrawerData("automation");
     });
   });
-
-  document.querySelectorAll<HTMLElement>(".holo-card").forEach((el) => {
-    el.addEventListener("dragstart", (e) => {
-      const path = el.dataset.cardPath ?? "";
-      e.dataTransfer?.setData("text/plain", path);
-      e.dataTransfer?.setData("text/uri-list", path);
-    });
-  });
-
-  // Knowledge view events
-  document.getElementById("btn-kg-reindex")?.addEventListener("click", async () => {
-    knowledgeVm.loading = true;
-    renderWorkspaceAndOverlay();
-    try {
-      const res = await bridge.sendWorkerRpc<{ stats?: Record<string, number> }>(
-        "knowledge",
-        "knowledge.index_vault",
-        {},
-      );
-      knowledgeVm.stats = res.stats ?? knowledgeVm.stats;
-      await loadViewData("knowledge");
-      notifyToast("ok", "Vault Diindeks", "Chunks & vektor semantik diperbarui.");
-    } catch (err) {
-      notifyToast("error", "Index Vault Gagal", String(err), String(err));
-    } finally {
-      knowledgeVm.loading = false;
-      renderWorkspaceAndOverlay();
-    }
-  });
-
-  document.getElementById("kg-qa-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const q = (document.getElementById("kg-qa-input") as HTMLInputElement | null)?.value.trim() ?? "";
-    knowledgeVm.qaQuestion = q;
-    if (!q) return;
-    try {
-      knowledgeVm.qaResult = await bridge.sendWorkerRpc<KnowledgeQaResult>("knowledge", "knowledge.ask", {
-        question: q,
-        top_k: 6,
-      });
-    } catch (err) {
-      notifyToast("error", "Tanya Vault Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("kg-search-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const q = (document.getElementById("kg-search-input") as HTMLInputElement | null)?.value.trim() ?? "";
-    knowledgeVm.query = q;
-    if (!q) return;
-    try {
-      const res = await bridge.sendWorkerRpc<{ results?: KnowledgeSearchHit[] }>(
-        "knowledge",
-        "knowledge.search",
-        { query: q, top_k: 6 },
-      );
-      knowledgeVm.searchResults = res.results ?? [];
-    } catch (err) {
-      notifyToast("error", "Pencarian Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='kg-open-citation']").forEach((btn) => {
+  document.querySelectorAll("[data-action='run-saved-routine']").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const path = btn.dataset.path ?? "";
-      if (!path) return;
-      try {
-        const res = await bridge.sendWorkerRpc<Record<string, unknown>>(
-          "productivity",
-          "ask_file.analyze",
-          { path },
-        );
-        store.patch({ askFileResult: res });
-        store.setView("deck");
-        renderWorkspaceAndOverlay();
-      } catch (err) {
-        notifyToast("error", "Buka Sitasi Gagal", String(err), String(err));
-        renderOverlayOnly();
-      }
+      const id = Number((btn as HTMLElement).dataset.routineId ?? "0");
+      const res = await bridge.runRoutine(id).catch(() => null);
+      if (res) store.pushToast({ kind: "ok", title: "Routine Berjalan", message: String(res.summary ?? "Selesai.") });
+      void loadDrawerData("automation");
     });
   });
-
-  document.querySelectorAll<SVGGElement>(".kg-node").forEach((node) => {
-    const activateNode = async () => {
-      const id = node.dataset.nodeId ?? "";
-      knowledgeVm.selectedNodeId = id;
-      try {
-        const res = await bridge.sendWorkerRpc<{ backlinks?: Array<Record<string, unknown>> }>(
-          "knowledge",
-          "knowledge.backlinks",
-          { path: id },
-        );
-        knowledgeVm.backlinks = res.backlinks ?? [];
-      } catch {
-        knowledgeVm.backlinks = [];
-      }
-      renderWorkspaceOnly();
-    };
-    node.addEventListener("click", () => {
-      void activateNode();
-    });
-    node.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        void activateNode();
-      }
+  document.querySelectorAll("[data-action='toggle-routine']").forEach((inp) => {
+    inp.addEventListener("change", async (e) => {
+      const id = Number((e.target as HTMLElement).dataset.routineId ?? "0");
+      await bridge.toggleRoutine(id, (e.target as HTMLInputElement).checked).catch(() => {});
+      void loadDrawerData("automation");
     });
   });
-
-  document.getElementById("btn-kg-dupes")?.addEventListener("click", async () => {
-    try {
-      const res = await bridge.sendWorkerRpc<{
-        exact_duplicates?: Array<{ sha256?: string; files?: string[] }>;
-        near_duplicates?: Array<{ file_a?: string; file_b?: string; similarity?: number }>;
-        groups?: DuplicateGroup[];
-      }>("knowledge", "knowledge.find_duplicates", {});
-      const exact: DuplicateGroup[] = (res.exact_duplicates ?? []).map((g) => ({
-        type: "exact",
-        files: g.files ?? [],
-      }));
-      const near: DuplicateGroup[] = (res.near_duplicates ?? []).map((g) => ({
-        type: "near-duplicate",
-        similarity: g.similarity,
-        files: [g.file_a ?? "", g.file_b ?? ""].filter(Boolean),
-      }));
-      knowledgeVm.duplicates = [...exact, ...near, ...(res.groups ?? [])];
-    } catch (err) {
-      notifyToast("error", "Scan Duplikat Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+  document.querySelectorAll("[data-action='delete-routine']").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number((btn as HTMLElement).dataset.routineId ?? "0");
+      await bridge.deleteRoutine(id).catch(() => {});
+      void loadDrawerData("automation");
+    });
   });
-
-  // Automation view events
   document.getElementById("btn-focus-start")?.addEventListener("click", async () => {
-    try {
-      const res = await bridge.sendWorkerRpc<FocusState>("automation", "focus.start", {
-        focus_min: store.state.settings.focus_pomodoro_min ?? 25,
-        break_min: store.state.settings.focus_break_min ?? 5,
-      });
-      store.updateFocusState(res);
-      renderTelemetryOnly();
-    } catch (err) {
-      notifyToast("error", "Gagal Memulai Fokus", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+    const mins = store.state.settings.focus_pomodoro_min ?? 25;
+    const foc = await bridge.sendWorkerRpc<FocusState>("automation", "focus.start", { focus_min: mins }).catch(() => null);
+    if (foc) store.updateFocusState(foc);
+    render();
   });
-
   document.getElementById("btn-focus-pause")?.addEventListener("click", async () => {
-    try {
-      const res = await bridge.sendWorkerRpc<FocusState>("automation", "focus.pause", {});
-      store.updateFocusState(res);
-      renderTelemetryOnly();
-    } catch (err) {
-      notifyToast("error", "Gagal Jeda", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+    const foc = await bridge.sendWorkerRpc<FocusState>("automation", "focus.pause", {}).catch(() => null);
+    if (foc) store.updateFocusState(foc);
+    render();
   });
-
   document.getElementById("btn-focus-resume")?.addEventListener("click", async () => {
-    try {
-      const res = await bridge.sendWorkerRpc<FocusState>("automation", "focus.resume", {});
-      store.updateFocusState(res);
-      renderTelemetryOnly();
-    } catch (err) {
-      notifyToast("error", "Gagal Lanjut", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+    const foc = await bridge.sendWorkerRpc<FocusState>("automation", "focus.resume", {}).catch(() => null);
+    if (foc) store.updateFocusState(foc);
+    render();
   });
-
   document.getElementById("btn-focus-stop")?.addEventListener("click", async () => {
-    try {
-      const res = await bridge.sendWorkerRpc<FocusState>("automation", "focus.stop", { completed: true });
-      store.updateFocusState(res);
-      renderTelemetryOnly();
-    } catch (err) {
-      notifyToast("error", "Gagal Hentikan Fokus", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+    const foc = await bridge.sendWorkerRpc<FocusState>("automation", "focus.stop", {}).catch(() => null);
+    if (foc) store.updateFocusState(foc);
+    render();
   });
-
-  document.getElementById("btn-focus-refresh")?.addEventListener("click", () => {
-    void loadViewData("automation");
-  });
-
-  document.getElementById("focus-config-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.currentTarget as HTMLFormElement);
-    try {
-      const res = await bridge.sendWorkerRpc<FocusState>("automation", "focus.start", {
-        focus_min: Number(fd.get("focus_min") ?? 25),
-        break_min: Number(fd.get("break_min") ?? 5),
-        shield_enabled: fd.has("shield_enabled"),
-      });
-      store.updateFocusState(res);
-      renderTelemetryOnly();
-      notifyToast("ok", "Sesi Fokus Dimulai", "Focus Shield aktif.");
-    } catch (err) {
-      notifyToast("error", "Focus Config Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
   document.getElementById("ws-capture-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget as HTMLFormElement);
-    const name = String(fd.get("name") ?? "").trim();
-    const urlsRaw = String(fd.get("urls") ?? "").trim();
-    const urls = urlsRaw ? urlsRaw.split(",").map((u) => u.trim()).filter(Boolean) : [];
-    try {
-      await bridge.sendWorkerRpc("automation", "workspace.capture", { name, urls });
-      await loadViewData("automation");
-      notifyToast("ok", "Snapshot Disimpan", `Workspace "${name}" berhasil direkam.`);
-    } catch (err) {
-      notifyToast("error", "Capture Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+    const name = (document.getElementById("inp-ws-name") as HTMLInputElement | null)?.value.trim() ?? "";
+    if (!name) return;
+    await bridge.sendWorkerRpc("automation", "workspace.capture", { name }).catch(() => {});
+    store.pushToast({ kind: "ok", title: "Workspace Disimpan", message: name });
+    void loadDrawerData("automation");
   });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='ws-restore']").forEach((btn) => {
+  document.querySelectorAll("[data-action='restore-ws']").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const name = btn.dataset.wsName ?? "";
-      try {
-        await bridge.sendWorkerRpc("automation", "workspace.restore", { name });
-        notifyToast("ok", "Workspace Dipulihkan", name);
-      } catch (err) {
-        notifyToast("error", "Restore Gagal", String(err), String(err));
-      }
-      renderOverlayOnly();
+      const name = (btn as HTMLElement).dataset.name ?? "";
+      await bridge.sendWorkerRpc("automation", "workspace.restore", { name }).catch(() => {});
+      store.pushToast({ kind: "ok", title: "Workspace Dipulihkan", message: name });
+      render();
     });
   });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='ws-delete']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const name = btn.dataset.wsName ?? "";
-      try {
-        await bridge.sendWorkerRpc("automation", "workspace.delete", { name });
-        await loadViewData("automation");
-      } catch (err) {
-        notifyToast("error", "Hapus Workspace Gagal", String(err), String(err));
-        renderOverlayOnly();
-      }
-    });
-  });
-
-  document.getElementById("rule-create-form")?.addEventListener("submit", async (e) => {
+  document.getElementById("routine-natural-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget as HTMLFormElement);
-    const name = String(fd.get("name") ?? "").trim();
-    const triggerType = String(fd.get("trigger_type") ?? "cpu_gt");
-    const threshold = String(fd.get("threshold") ?? "85").trim();
-    const actionMsg = String(fd.get("action_msg") ?? "").trim();
-    const cfg =
-      triggerType === "active_window"
-        ? { pattern: threshold }
-        : { threshold: Number(threshold) || 85 };
-    try {
-      await bridge.sendWorkerRpc("automation", "automation.rule_create", {
-        name,
-        trigger_type: triggerType,
-        trigger_config: cfg,
-        action: { type: "notify", message: actionMsg },
-      });
-      await loadViewData("automation");
-      notifyToast("ok", "Rule Ditambahkan", name);
-    } catch (err) {
-      notifyToast("error", "Tambah Rule Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+    const inp = document.getElementById("inp-routine-natural") as HTMLInputElement | null;
+    const text = inp?.value.trim() ?? "";
+    if (!text) return;
+    const parsed = await bridge.parseRoutineText(text).catch(() => null);
+    if (!parsed) return;
+    autoVm.draftName = String(parsed.name ?? "Routine Baru");
+    autoVm.draftTrigger = String(parsed.trigger_phrase ?? "");
+    autoVm.draftSteps = (parsed.steps ?? []) as RoutineStepItem[];
+    render();
   });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='rule-toggle']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const ruleId = Number(btn.dataset.ruleId);
-      const enabled = btn.dataset.enabled !== "1";
-      try {
-        await bridge.sendWorkerRpc("automation", "automation.rule_toggle", { rule_id: ruleId, enabled });
-        await loadViewData("automation");
-      } catch (err) {
-        notifyToast("error", "Toggle Rule Gagal", String(err), String(err));
-        renderOverlayOnly();
-      }
-    });
+  document.getElementById("inp-routine-name")?.addEventListener("input", (e) => {
+    autoVm.draftName = (e.target as HTMLInputElement).value;
   });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='rule-delete']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const ruleId = Number(btn.dataset.ruleId);
-      try {
-        await bridge.sendWorkerRpc("automation", "automation.rule_delete", { rule_id: ruleId });
-        await loadViewData("automation");
-      } catch (err) {
-        notifyToast("error", "Hapus Rule Gagal", String(err), String(err));
-        renderOverlayOnly();
-      }
-    });
+  document.getElementById("inp-routine-trigger")?.addEventListener("input", (e) => {
+    autoVm.draftTrigger = (e.target as HTMLInputElement).value;
   });
-
-  document.getElementById("macro-create-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.currentTarget as HTMLFormElement);
-    const phrase = String(fd.get("trigger_phrase") ?? "").trim();
-    const steps = String(fd.get("steps") ?? "")
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    try {
-      await bridge.sendWorkerRpc("productivity", "macro.create", { trigger_phrase: phrase, steps });
-      await loadViewData("automation");
-      notifyToast("ok", "Macro Disimpan", `${phrase} (${steps.length} langkah)`);
-    } catch (err) {
-      notifyToast("error", "Simpan Macro Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+  document.getElementById("btn-add-routine-step")?.addEventListener("click", () => {
+    autoVm.draftSteps = [...autoVm.draftSteps, { type: "open_app", value: "", label: "" }];
+    render();
   });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='macro-run']").forEach((btn) => {
+  document.querySelectorAll("[data-action='remove-draft-step']").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const phrase = btn.dataset.phrase ?? "";
-      if (phrase) void runCommandText(phrase);
+      const idx = Number((btn as HTMLElement).dataset.stepIndex ?? "0");
+      autoVm.draftSteps = autoVm.draftSteps.filter((_, i) => i !== idx);
+      render();
     });
   });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='macro-delete']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = Number(btn.dataset.macroId);
-      try {
-        await bridge.sendWorkerRpc("productivity", "macro.delete", { id });
-        await loadViewData("automation");
-      } catch (err) {
-        notifyToast("error", "Hapus Macro Gagal", String(err), String(err));
-        renderOverlayOnly();
+  document.querySelectorAll("[data-step-field]").forEach((el) => {
+    el.addEventListener("change", () => {
+      const idx = Number((el as HTMLElement).dataset.stepIndex ?? "0");
+      const field = (el as HTMLElement).dataset.stepField as "type" | "value";
+      const val = (el as HTMLInputElement | HTMLSelectElement).value;
+      if (autoVm.draftSteps[idx]) {
+        autoVm.draftSteps[idx] = { ...autoVm.draftSteps[idx], [field]: val };
       }
     });
   });
-
-  document.getElementById("dag-save-form")?.addEventListener("submit", async (e) => {
+  document.getElementById("routine-builder-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget as HTMLFormElement);
-    try {
-      const name = String(fd.get("name") ?? "").trim();
-      const nodes = JSON.parse(String(fd.get("nodes_json") ?? "[]")) as unknown[];
-      const edges = JSON.parse(String(fd.get("edges_json") ?? "[]")) as unknown[];
-      await bridge.sendWorkerRpc("automation", "dag.save", { name, nodes, edges });
-      await loadViewData("automation");
-      notifyToast("ok", "DAG Disimpan", name);
-    } catch (err) {
-      notifyToast("error", "Validasi DAG Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='dag-run']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const wfId = Number(btn.dataset.wfId);
-      try {
-        const res = await bridge.sendWorkerRpc<DagRunItem>("automation", "dag.run", { workflow_id: wfId });
-        automationVm.lastTrace = res;
-        await loadViewData("automation");
-        notifyToast("ok", "DAG Selesai", `Status: ${res.status}`);
-      } catch (err) {
-        notifyToast("error", "Eksekusi DAG Gagal", String(err), String(err));
-      }
-      renderWorkspaceAndOverlay();
+    const name = (autoVm.draftName || (document.getElementById("inp-routine-name") as HTMLInputElement | null)?.value || "").trim();
+    const trigger_phrase = (autoVm.draftTrigger || (document.getElementById("inp-routine-trigger") as HTMLInputElement | null)?.value || name).trim();
+    if (!name) return;
+    await bridge.saveRoutine({ name, trigger_phrase, steps: autoVm.draftSteps }).catch((err) => {
+      store.pushToast({ kind: "error", title: "Gagal Menyimpan", message: String(err) });
     });
+    autoVm.draftName = "";
+    autoVm.draftTrigger = "";
+    autoVm.draftSteps = [{ type: "open_app", value: "vscode", label: "Buka VS Code" }];
+    store.pushToast({ kind: "ok", title: "Routine Disimpan", message: name });
+    void loadDrawerData("automation");
   });
-
-  // DevTools view events
-  document.getElementById("btn-dev-git-refresh")?.addEventListener("click", async () => {
-    try {
-      devtoolsVm.gitStatus = await bridge.sendWorkerRpc("devtools", "dev.git_status", {});
-    } catch (err) {
-      notifyToast("error", "Git Status Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("btn-dev-git-diff")?.addEventListener("click", async () => {
-    try {
-      const res = await bridge.sendWorkerRpc<{ stdout?: string }>("devtools", "dev.git_diff", {});
-      devtoolsVm.gitDiff = res.stdout || "(tidak ada diff)";
-    } catch (err) {
-      notifyToast("error", "Git Diff Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("btn-dev-sys-refresh")?.addEventListener("click", async () => {
-    try {
-      const [pRes, prRes] = await Promise.all([
-        bridge.sendWorkerRpc<{ ports?: DevToolsViewModel["ports"] }>("devtools", "dev.ports", { limit: 25 }),
-        bridge.sendWorkerRpc<{ processes?: DevToolsViewModel["processes"] }>("devtools", "dev.processes", { limit: 15 }),
-      ]);
-      devtoolsVm.ports = pRes.ports ?? [];
-      devtoolsVm.processes = prRes.processes ?? [];
-    } catch (err) {
-      notifyToast("error", "Scan OS Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("dev-tail-form")?.addEventListener("submit", async (e) => {
+  document.getElementById("rule-simple-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const path = (document.getElementById("inp-log-path") as HTMLInputElement | null)?.value.trim() ?? "";
-    devtoolsVm.logPath = path;
-    try {
-      const res = await bridge.sendWorkerRpc<{ content?: string }>("devtools", "dev.tail_log", {
-        path,
-        lines: 80,
-      });
-      devtoolsVm.logTail = res.content ?? "";
-    } catch (err) {
-      notifyToast("error", "Tail Log Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
+    const name = (document.getElementById("inp-rule-name") as HTMLInputElement).value.trim();
+    const trigger_type = (document.getElementById("inp-rule-type") as HTMLSelectElement).value;
+    const threshold = (document.getElementById("inp-rule-threshold") as HTMLInputElement).value.trim();
+    const msg = (document.getElementById("inp-rule-msg") as HTMLInputElement).value.trim();
+    if (!name || !msg) return;
+    const trigger_config: Record<string, unknown> =
+      trigger_type === "battery_lt"
+        ? { threshold: Number(threshold) || 20 }
+        : trigger_type === "schedule_cron"
+          ? { time: threshold || "09:00" }
+          : { pattern: threshold };
+    await bridge.sendWorkerRpc("automation", "automation.rule_create", {
+      name,
+      trigger_type,
+      trigger_config,
+      action: { type: "notify", message: msg },
+    }).catch(() => {});
+    store.pushToast({ kind: "ok", title: "Aturan Disimpan", message: name });
+    void loadDrawerData("automation");
+  });
+  document.querySelectorAll("[data-action='toggle-rule']").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number((btn as HTMLElement).dataset.ruleId ?? "0");
+      const enabled = (btn as HTMLElement).dataset.enabled === "1";
+      await bridge.sendWorkerRpc("automation", "automation.rule_toggle", { rule_id: id, enabled }).catch(() => {});
+      void loadDrawerData("automation");
+    });
+  });
+  document.querySelectorAll("[data-action='delete-rule']").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number((btn as HTMLElement).dataset.ruleId ?? "0");
+      await bridge.sendWorkerRpc("automation", "automation.rule_delete", { rule_id: id }).catch(() => {});
+      void loadDrawerData("automation");
+    });
   });
 
-  document.getElementById("dev-script-form")?.addEventListener("submit", (e) => {
+  // Library / Knowledge events
+  document.getElementById("btn-lib-reindex")?.addEventListener("click", async () => {
+    libraryBusy = true;
+    render();
+    await bridge.sendWorkerRpc("knowledge", "knowledge.index_vault", {}).catch(() => {});
+    libraryBusy = false;
+    store.pushToast({ kind: "ok", title: "Indeks Diperbarui", message: "Perpustakaan siap dicari." });
+    void loadDrawerData("knowledge");
+  });
+  document.getElementById("lib-search-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const sp = (document.getElementById("inp-script-path") as HTMLInputElement | null)?.value.trim() ?? "";
-    devtoolsVm.scriptPath = sp;
-    if (!sp) return;
-    pendingConfirmSource = { type: "dev_script", scriptPath: sp };
-    store.requestConfirm("high", `Jalankan script "${sp}" melalui DevTools sandbox?`, `dev.run_script:${sp}`);
-    renderOverlayOnly();
+    const q = (document.getElementById("lib-search-input") as HTMLInputElement | null)?.value.trim() ?? "";
+    libraryQuery = q;
+    if (!q) return;
+    const [sr, qa] = await Promise.all([
+      bridge.sendWorkerRpc<{ results?: RichCardItem[] }>("knowledge", "knowledge.search", { query: q }).catch(() => ({ results: [] })),
+      bridge.sendWorkerRpc<{ answer?: string; citations?: Array<{ index: number; file_path: string; snippet: string }> }>("knowledge", "knowledge.ask", { question: q }).catch(() => ({ answer: "", citations: [] })),
+    ]);
+    libraryHits = sr.results ?? [];
+    libraryAnswer = String(qa.answer ?? "");
+    libraryCitations = qa.citations ?? [];
+    render();
   });
-
-  document.getElementById("btn-skills-refresh")?.addEventListener("click", async () => {
-    try {
-      devtoolsVm.skills = (await bridge.listSkills()) as SkillEntry[];
-    } catch (err) {
-      notifyToast("error", "Scan Skills Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='skill-toggle']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.skillId ?? "";
-      const enabled = btn.dataset.enabled !== "1";
-      try {
-        await bridge.toggleSkill(id, enabled);
-        devtoolsVm.skills = await bridge.listSkills();
-      } catch (err) {
-        notifyToast("error", "Toggle Skill Gagal", String(err), String(err));
+  document.querySelectorAll("[data-action='open-lib-card']").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const idx = Number((el as HTMLElement).dataset.cardIdx ?? "0");
+      const cards = libraryHits.length ? libraryHits : (store.state.cards as unknown as RichCardItem[]);
+      const c = cards[idx];
+      if (!c) return;
+      quickLookCard = c;
+      if ((c.category === "vault" || c.is_dir) && c.path) {
+        const peek = await bridge.peekFolder(c.path).catch(() => ({ path: c.path!, items: [] }));
+        folderPeekItems = peek.items as typeof folderPeekItems;
       }
-      renderWorkspaceAndOverlay();
+      render();
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-action='skill-test']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.skillId ?? "";
-      const intent = btn.dataset.intent ?? "run";
-      try {
-        const res = await bridge.runSkill(id, intent, { expression: "2 + 2 * 10", length: 16 });
-        devtoolsVm.skillOutput = JSON.stringify(res, null, 2);
-      } catch (err) {
-        notifyToast("error", "Uji Skill Gagal", String(err), String(err));
-      }
-      renderWorkspaceAndOverlay();
-    });
-  });
-
-  document.getElementById("btn-spk-enroll")?.addEventListener("click", async () => {
-    try {
-      await bridge.sendAudioRpc("speaker.enroll_sample", { speaker_id: "primary", synthetic: true });
-      devtoolsVm.speakerStatus = await bridge.sendAudioRpc("speaker.get_status", { speaker_id: "primary" });
-      notifyToast("ok", "Sampel Suara Ditambahkan", `Total: ${devtoolsVm.speakerStatus.samples_count}`);
-    } catch (err) {
-      notifyToast("error", "Enroll Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("btn-spk-finalize")?.addEventListener("click", async () => {
-    try {
-      await bridge.sendAudioRpc("speaker.finalize", { speaker_id: "primary" });
-      devtoolsVm.speakerStatus = await bridge.sendAudioRpc("speaker.get_status", { speaker_id: "primary" });
-      notifyToast("ok", "Voiceprint Disimpan", "Profil speaker aktif.");
-    } catch (err) {
-      notifyToast("error", "Finalize Voiceprint Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("btn-spk-verify")?.addEventListener("click", async () => {
-    try {
-      devtoolsVm.speakerVerifyResult = await bridge.sendAudioRpc("speaker.verify", { speaker_id: "primary" });
-    } catch (err) {
-      notifyToast("error", "Verifikasi Gagal", String(err), String(err));
-    }
-    renderWorkspaceAndOverlay();
-  });
-
-  // Clap Trainer Wizard events
+  // Clap Trainer v2 events
   document.getElementById("btn-trainer-reset")?.addEventListener("click", async () => {
-    stopNoiseSimTimer();
-    await bridge.sendAudioRpc("trainer.cancel");
+    stopTrainerNoisePoll();
+    await bridge.sendAudioRpc("trainer.cancel").catch(() => {});
+    store.updateTrainer({
+      state: "idle",
+      captured_pairs: 0,
+      noise_progress: 0,
+      profile_saved: false,
+      last_matched: null,
+      last_message: "Tenang sebentar 2 detik untuk menyesuaikan ruangan.",
+    });
+    render();
   });
-
   document.getElementById("btn-tr-noise-start")?.addEventListener("click", async () => {
-    await bridge.sendAudioRpc("trainer.start", { noise_duration_s: 3.0, target_pairs: 8 });
+    const snap = await bridge.sendAudioRpc("trainer.start", { noise_duration_s: 2.0, target_pairs: 6 }).catch(() => null);
+    if (snap) store.updateTrainer(snap as Partial<typeof store.state.trainer>);
+    render();
   });
-
-  document.getElementById("btn-tr-sim-noise")?.addEventListener("click", async () => {
-    await bridge.sendAudioRpc("trainer.start", { noise_duration_s: 0.9, target_pairs: 8 });
-    stopNoiseSimTimer();
-    let ticks = 0;
-    trainerNoiseTimer = window.setInterval(async () => {
-      ticks += 1;
-      await bridge.sendAudioRpc("audio.inject_test_noise", { duration_s: 0.35, rms: 0.006 });
-      if (ticks >= 4 || store.state.trainer.state !== "calibrating_noise") {
-        stopNoiseSimTimer();
-      }
-    }, 280);
-  });
-
   document.getElementById("btn-tr-capture-start")?.addEventListener("click", async () => {
-    try {
-      const snap = await bridge.sendAudioRpc<Record<string, unknown>>("trainer.start_capture");
-      store.updateTrainer({
-        state: String(snap.state ?? "capturing"),
-        captured_pairs: Number(snap.captured_pairs ?? 0),
-        last_message: "Siap merekam 8× tepuk 2x (prok-prok) dengan jeda 150–650 ms.",
-      });
-      renderWorkspaceAndOverlay();
-    } catch (err) {
-      notifyToast("error", "Gagal Mulai Rekam", String(err), String(err));
-      renderOverlayOnly();
-    }
+    const snap = await bridge.sendAudioRpc("trainer.start_capture").catch(() => null);
+    if (snap) store.updateTrainer(snap as Partial<typeof store.state.trainer>);
+    render();
   });
-
-  document.getElementById("btn-tr-sim-pair")?.addEventListener("click", async () => {
-    const seed = 100 + store.state.trainer.captured_pairs * 7;
-    await bridge.sendAudioRpc("audio.inject_test_double_clap", {
-      interval_ms: 265 + (store.state.trainer.captured_pairs % 4) * 18,
-      seed,
-      bypass_cooldown: true,
-    });
+  document.getElementById("btn-tr-neg-start")?.addEventListener("click", async () => {
+    const snap = await bridge.sendAudioRpc("trainer.start_negative", { duration_s: 2.0 }).catch(() => null);
+    if (snap) store.updateTrainer(snap as Partial<typeof store.state.trainer>);
+    render();
   });
-
-  document.getElementById("btn-tr-sim-thud")?.addEventListener("click", async () => {
-    await bridge.sendAudioRpc("audio.inject_test_thud", { seed: 42 });
-  });
-
   document.getElementById("btn-tr-finalize")?.addEventListener("click", async () => {
-    try {
-      const res = await bridge.sendAudioRpc<Record<string, unknown>>("trainer.finalize");
-      const prof = (res.profile ?? {}) as Record<string, unknown>;
-      await bridge.sendAudioRpc("trainer.start_live_test");
-      store.patch({ profileLoaded: true });
-      store.updateTrainer({
-        state: "live_test",
-        profile_saved: true,
-        similarity_threshold: Number(prof.similarity_threshold ?? 0.78),
-        last_message: "Profil tersimpan ke clap_profile.json. Live Match Test siap dijalankan.",
-      });
-      renderWorkspaceAndOverlay();
-    } catch (err) {
-      notifyToast("error", "Gagal Menyimpan Profil", String(err), String(err));
-      renderOverlayOnly();
+    const res = await bridge.sendAudioRpc<{ trainer?: Record<string, unknown> }>("trainer.finalize").catch(() => null);
+    if (res?.trainer) store.updateTrainer({ ...res.trainer, state: "saved", profile_saved: true } as Partial<typeof store.state.trainer>);
+    await bridge.sendAudioRpc("trainer.start_live_test").catch(() => {});
+    store.pushToast({ kind: "ok", title: "Profil Disimpan", message: "Coba tepuk tangan 2x bebas!" });
+    render();
+  });
+  document.getElementById("btn-tr-finish-back")?.addEventListener("click", () => {
+    drawerOpen = false;
+    render();
+  });
+  // Dev-only simulation buttons (rendered only when settings.developer_mode === true)
+  document.getElementById("btn-tr-sim-noise")?.addEventListener("click", async () => {
+    for (let i = 0; i < 4; i++) {
+      await bridge.sendAudioRpc("audio.inject_test_noise", { duration_s: 0.6, rms: 0.004 }).catch(() => {});
     }
   });
-
+  document.getElementById("btn-tr-sim-pair")?.addEventListener("click", async () => {
+    await bridge.sendAudioRpc("audio.inject_test_double_clap", { interval_ms: 280 }).catch(() => {});
+  });
   document.getElementById("btn-tr-test-clap")?.addEventListener("click", async () => {
-    await bridge.sendAudioRpc("audio.inject_test_double_clap", { interval_ms: 280, seed: 901 });
+    await bridge.sendAudioRpc("audio.inject_test_double_clap", { interval_ms: 280 }).catch(() => {});
   });
 
-  document.getElementById("btn-tr-test-thud")?.addEventListener("click", async () => {
-    await bridge.sendAudioRpc("audio.inject_test_thud", { seed: 808 });
-  });
-
-  // Workers events
-  const logSearch = document.getElementById("worker-log-search") as HTMLInputElement | null;
-  logSearch?.addEventListener("input", () => {
-    workerLogQuery = logSearch.value;
-    renderWorkspaceAndOverlay();
-    const nextSearch = document.getElementById("worker-log-search") as HTMLInputElement | null;
-    if (nextSearch) {
-      nextSearch.focus();
-      nextSearch.setSelectionRange(nextSearch.value.length, nextSearch.value.length);
-    }
-  });
-
-  document.getElementById("btn-refresh-workers")?.addEventListener("click", async () => {
-    const [workers, actions] = await Promise.all([bridge.getWorkers(), bridge.getActionLog(25)]);
-    store.patch({ workers, actions });
-    renderWorkspaceAndOverlay();
-  });
-
-  document.getElementById("btn-workers-diag")?.addEventListener("click", async () => {
-    try {
-      const workers = await bridge.getWorkers();
-      const crashed = workers.filter((w) => w.state === "crashed");
-      notifyToast(
-        crashed.length > 0 ? "warn" : "ok",
-        "Self-Diagnostics",
-        crashed.length > 0
-          ? `${crashed.length} worker crash: ${crashed.map((w) => w.name).join(", ")}`
-          : `${workers.filter((w) => w.state === "running").length}/${workers.length} worker sehat.`,
-      );
-    } catch (err) {
-      notifyToast("error", "Diagnostik Gagal", String(err), String(err));
-    }
-    renderOverlayOnly();
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='undo-entry']").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const aid = Number(btn.dataset.actionId);
-      void triggerUndo(Number.isFinite(aid) ? aid : undefined);
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-action='restart-worker']").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const name = btn.dataset.worker ?? "";
-      btn.dataset.state = "loading";
-      try {
-        const pid = await bridge.restartWorker(name);
-        const workers = await bridge.getWorkers();
-        store.patch({ workers });
-        store.pushToast({ kind: "ok", title: "Worker Direstart", message: `${name} aktif kembali (PID ${pid}).` });
-      } catch (err) {
-        store.pushToast({ kind: "error", title: "Restart Gagal", message: String(err), errorDetail: String(err) });
-      }
-      renderWorkspaceAndOverlay();
-    });
-  });
-
-  // Settings events
-  const sensSlider = document.getElementById("set-sens") as HTMLInputElement | null;
-  const sensLabel = document.getElementById("lbl-sens");
-  sensSlider?.addEventListener("input", () => {
-    if (sensLabel) sensLabel.textContent = `${Number(sensSlider.value).toFixed(1)}×`;
-  });
-
-  document.getElementById("btn-refresh-oauth")?.addEventListener("click", () => {
-    void loadViewData("settings");
-  });
-
+  // Settings form
   document.getElementById("settings-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const form = e.currentTarget as HTMLFormElement;
-    const fd = new FormData(form);
-    const nextSettings: JarvisSettings = {
-      sensitivity_multiplier: Number(fd.get("sensitivity_multiplier") ?? 4.0),
-      adaptive_noise_floor: fd.has("adaptive_noise_floor"),
-      min_interval_ms: Number(fd.get("min_interval_ms") ?? 150),
-      max_interval_ms: Number(fd.get("max_interval_ms") ?? 650),
-      cooldown_ms: Number(fd.get("cooldown_ms") ?? 1500),
+    const fd = new FormData(e.currentTarget as HTMLFormElement);
+    const preset = (fd.get("clap_sensitivity_preset") as "relaxed" | "balanced" | "strict") || "balanced";
+    const multMap = { relaxed: 2.4, balanced: 3.2, strict: 4.8 };
+    const next: JarvisSettings = {
+      ...store.state.settings,
+      stt_model: (fd.get("stt_model") as JarvisSettings["stt_model"]) || "small",
+      clap_sensitivity_preset: preset,
+      sensitivity_multiplier: multMap[preset] ?? 3.2,
+      fallback_hotkey: String(fd.get("fallback_hotkey") || "Ctrl+Alt+Space"),
+      silence_timeout_s: Number(fd.get("silence_timeout_s") || 2.2),
       loopback_suppression: fd.has("loopback_suppression"),
-      fallback_hotkey: String(fd.get("fallback_hotkey") ?? "Ctrl+Alt+Space"),
+      wakeword_enabled: fd.has("wakeword_enabled"),
       autostart_windows: fd.has("autostart_windows"),
-      stt_model: fd.get("stt_model") === "small" ? "small" : "base",
-      silence_timeout_s: Number(fd.get("silence_timeout_s") ?? 2.0),
-      theme_variant: String(fd.get("theme_variant") ?? "ironman-holo"),
       tts_muted: fd.has("tts_muted"),
-      mic_muted: fd.has("mic_muted"),
-      sfx_enabled: fd.has("sfx_enabled"),
-      focus_pomodoro_min: Number(fd.get("focus_pomodoro_min") ?? 25),
-      focus_break_min: Number(fd.get("focus_break_min") ?? 5),
-      speaker_verify_enabled: fd.has("speaker_verify_enabled"),
+      focus_pomodoro_min: Number(fd.get("focus_pomodoro_min") || 25),
+      triple_clap_command: String(fd.get("triple_clap_command") || "screenshot"),
       triple_clap_enabled: fd.has("triple_clap_enabled"),
-      triple_clap_command: String(fd.get("triple_clap_command") ?? "screenshot"),
       proactive_rules_enabled: fd.has("proactive_rules_enabled"),
-      clipboard_poll_ms: Number(fd.get("clipboard_poll_ms") ?? 600),
     };
+    const saved = await bridge.updateSettings(next).catch(() => next);
+    store.patch({ settings: saved });
+    await bridge.sendAudioRpc("wakeword.configure", { enabled: saved.wakeword_enabled }).catch(() => {});
+    store.pushToast({ kind: "ok", title: "Pengaturan Disimpan", message: "Perubahan telah diterapkan." });
+    render();
+  });
 
-    try {
-      const saved = await bridge.updateSettings(nextSettings);
-      store.patch({ settings: saved });
-      store.pushToast({ kind: "ok", title: "Pengaturan Disimpan", message: "Tersimpan ke config/settings.sqlite." });
-      renderTelemetryOnly();
-      renderOverlayOnly();
-    } catch (err) {
-      store.pushToast({
-        kind: "error",
-        title: "Gagal Menyimpan",
-        message: String(err),
-        errorDetail: String(err),
-      });
-      renderOverlayOnly();
-    }
+  document.getElementById("btn-reopen-onboarding")?.addEventListener("click", () => {
+    drawerOpen = false;
+    onboardingOpen = true;
+    render();
+  });
+
+  document.getElementById("toggle-dev-mode")?.addEventListener("change", async (e) => {
+    const dev = (e.target as HTMLInputElement).checked;
+    const saved = await bridge.updateSettings({ ...store.state.settings, developer_mode: dev }).catch(() => ({
+      ...store.state.settings,
+      developer_mode: dev,
+    }));
+    store.patch({ settings: saved });
+    render();
+  });
+
+  document.querySelectorAll("[data-action='restart-worker']").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const name = (btn as HTMLElement).dataset.worker ?? "";
+      if (!name) return;
+      await bridge.restartWorker(name).catch(() => {});
+      void loadDrawerData("settings");
+    });
+  });
+
+  document.querySelectorAll("[data-action='dismiss-toast']").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = (btn as HTMLElement).dataset.toastId ?? "";
+      store.dismissToast(id);
+      render();
+    });
   });
 }
 
-async function renderStickyWindowMode(stickyId: string): Promise<void> {
-  const params = new URLSearchParams(window.location.search);
-  let title = params.get("title") || `Sticky Holo #${stickyId}`;
-  let content = params.get("content") || "Memuat isi kartu...";
-  if (bridge.isTauri) {
-    document.documentElement.classList.add("is-tauri");
-  }
-  const app = document.getElementById("app");
-  if (!app) return;
-
-  const paintSticky = () => {
-    app.innerHTML = `
-      <div class="sticky-window-shell" role="region" aria-label="Sticky Holo Card">
-        <div class="sticky-window-head" data-tauri-drag-region>
-          <span class="metric-cell" style="color:var(--accent-cyan)">
-            ${icon("pin")}
-            <strong>${esc(title)}</strong>
-          </span>
-          <div class="toast-actions">
-            <button id="btn-sticky-copy" class="btn btn-icon btn-ghost btn-sm" type="button" aria-label="Salin isi sticky">
-              ${icon("copy")}
-            </button>
-            <button id="btn-sticky-close" class="btn btn-icon btn-ghost btn-sm" type="button" aria-label="Tutup sticky card">
-              ${icon("close")}
-            </button>
-          </div>
-        </div>
-        <div class="sticky-window-body tabular">${esc(content)}</div>
-      </div>
-    `;
-
-    document.getElementById("btn-sticky-copy")?.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(content);
-      } catch {
-        // ignore
-      }
-    });
-
-    document.getElementById("btn-sticky-close")?.addEventListener("click", async () => {
-      if (bridge.isTauri) {
-        try {
-          const { getCurrentWindow } = await import("@tauri-apps/api/window");
-          await getCurrentWindow().close();
-          return;
-        } catch {
-          // fallback
-        }
-      }
-      window.close();
-    });
-  };
-
-  paintSticky();
-
-  if (bridge.isTauri) {
-    try {
-      const { listen } = await import("@tauri-apps/api/event");
-      await listen<{ card_id?: string; title?: string; content?: string }>(
-        "jarvis://sticky_update",
-        (ev) => {
-          const payload = ev.payload;
-          if (!payload.card_id || payload.card_id === stickyId) {
-            if (payload.title) title = payload.title;
-            if (payload.content) content = payload.content;
-            paintSticky();
-          }
-        },
-      );
-    } catch {
-      // ignore event hook error
+// Global keyboard shortcuts (Esc layered close, typing auto-focuses command input)
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    cancelAutoClose();
+    if (quickLookCard) {
+      quickLookCard = null;
+      render();
+      return;
     }
-  }
-
-  if (!params.get("title") || !params.get("content")) {
-    const fetched = await bridge.getStickyCard(stickyId);
-    if (fetched) {
-      title = fetched.title || title;
-      content = fetched.content || fetched.path || content;
-      paintSticky();
-    } else if (!params.get("content")) {
-      content = "Kartu catatan/artefak terpin di desktop.";
-      paintSticky();
+    if (store.state.regionSelectorMode) {
+      store.closeRegionSelector();
+      render();
+      return;
     }
-  }
-}
-
-async function bootstrap(): Promise<void> {
-  const stickyId = new URLSearchParams(window.location.search).get("sticky");
-  if (stickyId) {
-    await renderStickyWindowMode(stickyId);
+    if (micMenuOpen) {
+      micMenuOpen = false;
+      render();
+      return;
+    }
+    if (drawerOpen) {
+      drawerOpen = false;
+      render();
+      return;
+    }
+    if (store.state.pendingConfirm) {
+      store.cancelConfirm();
+      stopConfirmTimer();
+      render();
+      return;
+    }
+    if (bridge.isTauri) {
+      void bridge.hideHud();
+    }
     return;
   }
 
-  renderShell();
-  await bridge.connect();
-  await refreshAllData();
-
-  telemetryInterval = window.setInterval(async () => {
-    try {
-      const telemetry = await bridge.getTelemetry();
-      store.patch({ telemetry, workers: telemetry.workers });
-      renderTelemetryOnly();
-      const activeEl = document.activeElement;
-      const editingInput =
-        activeEl?.tagName === "INPUT" ||
-        activeEl?.tagName === "TEXTAREA" ||
-        activeEl?.tagName === "SELECT";
-      if (store.state.activeView === "workers" && !editingInput) {
-        renderWorkspaceOnly();
-      }
-    } catch {
-      // Keep running even if backend restarts temporarily
+  // Typing directly on the main Voice Circle stage focuses the bottom command pill automatically
+  if (
+    !drawerOpen &&
+    !onboardingOpen &&
+    !quickLookCard &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    e.key.length === 1
+  ) {
+    const active = document.activeElement;
+    if (!active || (active.tagName !== "INPUT" && active.tagName !== "TEXTAREA" && active.tagName !== "SELECT")) {
+      const inp = document.getElementById("command-input") as HTMLInputElement | null;
+      inp?.focus();
     }
-  }, 2500);
+  }
+});
 
-  clockInterval = window.setInterval(() => {
-    const el = document.querySelector(".clock-readout");
-    if (el) el.textContent = formatClock();
-  }, 1000);
+// Auto-stop canvas rAF when document is hidden
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) voiceCircle?.stop();
+  else voiceCircle?.start();
+});
 
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (store.state.regionSelectorMode) {
-        store.closeRegionSelector();
-        renderOverlayOnly();
-      } else if (store.state.pendingConfirm) {
-        const cmd = store.state.pendingConfirm.command;
-        const source = pendingConfirmSource;
-        pendingConfirmSource = { type: "command" };
-        stopConfirmTimer();
-        if (cmd && source.type !== "dev_script") {
-          void bridge.confirmCommand(cmd, false).catch(() => undefined);
-        }
-        store.cancelConfirm();
-        renderWorkspaceAndOverlay();
-      } else if (store.state.sttListening) {
-        void bridge.cancelStt();
-        store.patch({ sttListening: false, silenceCountdown: null });
-        renderWorkspaceAndOverlay();
-      } else {
-        commandDraft = "";
-        const input = document.getElementById("command-input") as HTMLInputElement | null;
-        if (input) input.value = "";
-      }
-    }
-  });
-
-  window.addEventListener("beforeunload", () => {
-    arcViz?.destroy();
-    if (telemetryInterval !== null) window.clearInterval(telemetryInterval);
-    if (clockInterval !== null) window.clearInterval(clockInterval);
-    stopConfirmTimer();
-    stopNoiseSimTimer();
-    bridge.dispose();
-  });
+// Bootstrap
+const urlParams = new URLSearchParams(window.location.search);
+if (urlParams.get("sticky")) {
+  render();
+} else {
+  render();
+  void bridge.connect().then(() => loadBootData());
 }
-
-void bootstrap();

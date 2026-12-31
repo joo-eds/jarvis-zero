@@ -9,6 +9,7 @@ from typing import Any
 
 from workers.automation.dag import WorkflowEngine
 from workers.automation.focus import FocusManager
+from workers.automation.routines import RoutineManager, parse_routine_from_text
 from workers.automation.triggers import TriggerEngine
 from workers.automation.workspaces import WorkspaceManager
 from workers.common.paths import resolve_paths
@@ -32,6 +33,10 @@ class AutomationWorker:
         self.dag = WorkflowEngine(
             db_path=self.paths.jarvis_db,
             on_notify=lambda payload: self.rpc.notify("automation.dag_notify", payload),
+        )
+        self.routines = RoutineManager(
+            db_path=self.paths.jarvis_db,
+            on_notify=lambda payload: self.rpc.notify("routine.ran", payload),
         )
         self._bg_thread: threading.Thread | None = None
         self._register_handlers()
@@ -66,6 +71,24 @@ class AutomationWorker:
         self.rpc.register("dag.list", self._handle_dag_list)
         self.rpc.register("dag.run", self._handle_dag_run)
         self.rpc.register("dag.runs", self._handle_dag_runs)
+
+        # v2 Simple Routines
+        self.rpc.register("routines.presets", lambda _p: {"presets": self.routines.presets()})
+        self.rpc.register("routines.list", lambda _p: {"routines": self.routines.list_routines()})
+        self.rpc.register("routines.save", lambda p: self.routines.save_routine(p))
+        self.rpc.register(
+            "routines.toggle",
+            lambda p: self.routines.toggle_routine(int(p.get("id", 0)), bool(p.get("enabled", True))),
+        )
+        self.rpc.register(
+            "routines.delete",
+            lambda p: {"deleted": self.routines.delete_routine(int(p.get("id", 0)))},
+        )
+        self.rpc.register(
+            "routines.parse_text",
+            lambda p: parse_routine_from_text(str(p.get("text", ""))),
+        )
+        self.rpc.register("routines.run", self._handle_routine_run)
 
         self.rpc.register("shutdown", self._handle_shutdown)
 
@@ -197,6 +220,22 @@ class AutomationWorker:
                 limit=int(params.get("limit", 50)),
             )
         }
+
+    def _handle_routine_run(self, params: dict[str, Any]) -> dict[str, Any]:
+        rid = int(params["id"]) if params.get("id") is not None else None
+        nop = str(params["name_or_phrase"]) if params.get("name_or_phrase") else None
+
+        def _exec_step(step: dict[str, Any]) -> dict[str, Any]:
+            stype = str(step.get("type") or "")
+            val = step.get("value")
+            if stype == "start_focus":
+                return self.focus.start(focus_min=max(1, int(val or 25)))
+            if stype == "notify":
+                self.rpc.notify("routine.notify", {"message": str(val or "")})
+                return {"notified": str(val or "")}
+            return {"queued": True, "type": stype, "value": val}
+
+        return self.routines.run_routine(routine_id=rid, name_or_phrase=nop, step_executor=_exec_step)
 
     def _handle_shutdown(self, _params: dict[str, Any]) -> dict[str, Any]:
         self.rpc.request_stop()

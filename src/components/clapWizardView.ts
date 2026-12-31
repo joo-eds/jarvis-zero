@@ -2,95 +2,63 @@ import type { JarvisAppState } from "../state/store";
 import { esc } from "../utils/html";
 import { icon } from "./icons";
 
+/**
+ * Clean v2.0 Multi-Distance Clap Trainer:
+ * Step 1: 2s quiet calibration (no dB jargon)
+ * Step 2: 6 varied pairs (2 near ~30cm, 2 medium ~1m, 2 far ~2-3m) + optional 2s distracting noise
+ * Step 3: Free live test ("Terdeteksi!") & Save
+ * Simulation buttons are strictly hidden unless settings.developer_mode is enabled.
+ */
 export function renderClapWizardView(state: JarvisAppState): string {
   const tr = state.trainer;
-  const step1Done = ["noise_done", "capturing", "ready_to_test", "saved", "live_test"].includes(tr.state);
-  const step2Done = ["ready_to_test", "saved", "live_test"].includes(tr.state);
-  const step1Active = tr.state === "idle" || tr.state === "calibrating_noise";
-  const step2Active = tr.state === "noise_done" || tr.state === "capturing";
-  const step3Active = step2Done;
+  const target = tr.target_pairs || 6;
+  const devMode = Boolean(state.settings.developer_mode);
 
-  const slotsHtml = Array.from({ length: tr.target_pairs }, (_, i) => {
-    const filled = i < tr.captured_pairs;
-    return `<div class="sample-slot tabular${filled ? " filled" : ""}">${filled ? icon("check") : i + 1}</div>`;
+  const step1Active = tr.state === "idle" || tr.state === "calibrating_noise";
+  const step2Active = tr.state === "noise_done" || tr.state === "capturing" || tr.state === "capturing_negative";
+  const step3Active = ["ready_to_test", "saved", "live_test"].includes(tr.state);
+
+  const orbsHtml = Array.from({ length: target }, (_, i) => {
+    const done = i < tr.captured_pairs;
+    const isCurrent = i === tr.captured_pairs && tr.state === "capturing";
+    const stageLbl = i < 2 ? "D" : i < 4 ? "S" : "J";
+    return `<div class="pulse-orb${done ? " done" : isCurrent ? " active" : ""}" title="${stageLbl === "D" ? "Dekat" : stageLbl === "S" ? "Sedang" : "Jauh"}">${done ? icon("check") : stageLbl}</div>`;
   }).join("");
 
-  const thresholdPct = tr.similarity_threshold != null ? Math.round(tr.similarity_threshold * 100) : 78;
+  const stageHint =
+    tr.captured_pairs < 2
+      ? "Tepuk 2x dari dekat (~30 cm)"
+      : tr.captured_pairs < 4
+        ? "Tepuk 2x dari jarak normal (~1 m)"
+        : tr.captured_pairs < target
+          ? "Tepuk 2x agak jauh / lebih pelan (~2–3 m)"
+          : "Bagus! Semua variasi jarak selesai direkam.";
 
   return `
-    <div class="view-header">
+    <div class="section-heading">
       <div>
-        <h1 class="view-title">Wizard Training Tepuk Tangan (Prok-Prok)</h1>
-        <p class="view-subtitle">Kalibrasi sidik jari spektral 1–4 kHz dan MFCC lokal ke <code>clap_profile.json</code>. Zero LLM, berjalan 100% di laptop.</p>
+        <h1 class="view-title">Latih Tepukan</h1>
+        <p class="muted-text">Cukup ~25 detik agar JARVIS mengenali tepukanmu dari dekat, sedang, maupun jauh.</p>
       </div>
-      <button id="btn-trainer-reset" class="btn btn-sm" type="button">
-        ${icon("refresh")}
-        <span>Reset Wizard</span>
-      </button>
+      <button id="btn-trainer-reset" class="btn btn-sm" type="button">${icon("refresh")}<span>Ulangi</span></button>
     </div>
 
-    <div class="stepper">
-      <div class="step-item${step1Active ? " active" : ""}${step1Done ? " done" : ""}">
-        <span class="step-num tabular">1</span>
-        <div>
-          <div style="font-weight:600;font-size:13px">Noise Ruangan</div>
-          <div class="section-meta">Kalibrasi 3 detik</div>
-        </div>
-      </div>
-      <div class="step-item${step2Active ? " active" : ""}${step2Done ? " done" : ""}">
-        <span class="step-num tabular">2</span>
-        <div>
-          <div style="font-weight:600;font-size:13px">8× Tepuk 2x</div>
-          <div class="section-meta tabular">${tr.captured_pairs}/${tr.target_pairs} sampel</div>
-        </div>
-      </div>
-      <div class="step-item${step3Active ? " active" : ""}${tr.profile_saved ? " done" : ""}">
-        <span class="step-num tabular">3</span>
-        <div>
-          <div style="font-weight:600;font-size:13px">Live Match Test</div>
-          <div class="section-meta">${tr.profile_saved ? "Tersimpan" : "Uji & Simpan"}</div>
-        </div>
-      </div>
-    </div>
-
-    <section class="panel-surface">
-      <div class="gauge-row">
-        <div class="kpi-readout">
-          <div class="kpi-value tabular">${tr.noise_floor_db.toFixed(1)} dB</div>
-          <div class="kpi-label">Ambient Noise Floor Ruangan</div>
-        </div>
-        <div class="kpi-readout">
-          <div class="kpi-value tabular">${tr.last_band_ratio != null ? `${Math.round(tr.last_band_ratio * 100)}%` : "—"}</div>
-          <div class="kpi-label">Rasio Energi 1–4 kHz</div>
-        </div>
-        <div class="kpi-readout">
-          <div class="kpi-value tabular">${tr.last_interval_ms != null ? `${tr.last_interval_ms.toFixed(0)} ms` : "—"}</div>
-          <div class="kpi-label">Jeda Antar Tepukan (150–650)</div>
-        </div>
-        <div class="kpi-readout">
-          <div class="kpi-value tabular">${tr.last_score_percent != null ? `${tr.last_score_percent}%` : `${thresholdPct}%`}</div>
-          <div class="kpi-label">${tr.last_score_percent != null ? "Skor Kecocokan Terakhir" : "Ambang Kecocokan"}</div>
-        </div>
-      </div>
-
-      <div class="inline-banner">
-        <span>${esc(tr.last_message)}</span>
-        <span class="section-meta tabular">${esc(tr.state)}</span>
+    <section class="glass-panel" style="text-align:center;align-items:center;padding:30px 24px">
+      <div class="row-wrap" style="justify-content:center;gap:20px;margin-bottom:8px">
+        <span class="pill-btn${step1Active ? " accent" : ""}">1. Diam 2 Detik</span>
+        <span class="pill-btn${step2Active ? " accent" : ""}">2. 6× Tepuk Bervariasi</span>
+        <span class="pill-btn${step3Active ? " accent" : ""}">3. Uji Coba Bebas</span>
       </div>
 
       ${
         step1Active
           ? `
-          <div class="field-row">
-            <div class="field-label">
-              <span>Progres kalibrasi noise ruangan</span>
-              <span class="tabular">${Math.round(tr.noise_progress * 100)}%</span>
-            </div>
-            <div class="meter-track"><div class="meter-fill" style="width:${Math.round(tr.noise_progress * 100)}%"></div></div>
-          </div>
-          <div class="toast-actions">
-            <button id="btn-tr-noise-start" class="btn btn-primary" type="button">${icon("mic")}<span>Mulai Kalibrasi 3 Detik</span></button>
-            <button id="btn-tr-sim-noise" class="btn" type="button" title="Untuk lingkungan tanpa mikrofon fisik">${icon("activity")}<span>Simulasi Noise Ruangan</span></button>
+          <h2 class="section-title" style="font-size:20px;margin-top:6px">Tenang sebentar selama 2 detik</h2>
+          <p class="muted-text" style="max-width:440px">JARVIS menyesuaikan dengan suasana ruanganmu (AC, kipas, atau hening).</p>
+          <div class="progress-track" style="max-width:360px"><div class="progress-fill" style="width:${Math.round(tr.noise_progress * 100)}%"></div></div>
+          <div class="row-wrap" style="justify-content:center;margin-top:10px">
+            <button id="btn-tr-noise-start" class="btn btn-primary" type="button">${icon("mic")}<span>Mulai Kalibrasi Ruangan</span></button>
+            ${devMode ? `<button id="btn-tr-sim-noise" class="btn btn-sm btn-ghost" type="button">Simulasi (Dev)</button>` : ""}
           </div>
         `
           : ""
@@ -99,15 +67,20 @@ export function renderClapWizardView(state: JarvisAppState): string {
       ${
         step2Active
           ? `
-          <div class="sample-slots" aria-label="Slot sampel tepuk 2x">${slotsHtml}</div>
-          <div class="toast-actions">
+          <h2 class="section-title" style="font-size:20px;margin-top:6px">${esc(stageHint)}</h2>
+          <p class="muted-text" style="max-width:460px">${esc(tr.last_message || "D = Dekat · S = Sedang · J = Jauh")}</p>
+          <div class="pulse-orbs" aria-label="Progres 6 sampel tepuk">${orbsHtml}</div>
+          <div class="muted-text tabular">${tr.captured_pairs}/${target} variasi terekam</div>
+          <div class="row-wrap" style="justify-content:center;margin-top:10px">
             ${
               tr.state === "noise_done"
-                ? `<button id="btn-tr-capture-start" class="btn btn-primary" type="button">${icon("clap")}<span>Mulai Rekam 8× Tepuk 2x</span></button>`
-                : `
-                <button id="btn-tr-sim-pair" class="btn btn-primary" type="button">${icon("clap")}<span>Simulasi 1 Pasang Prok-Prok</span></button>
-                <button id="btn-tr-sim-thud" class="btn" type="button">${icon("alert")}<span>Uji Tolak Gebrakan Meja</span></button>
-              `
+                ? `<button id="btn-tr-capture-start" class="btn btn-primary" type="button">${icon("clap")}<span>Mulai Rekam Tepukan</span></button>`
+                : tr.state === "capturing_negative"
+                  ? `<span class="pill-btn warn">Merekam suara pengganggu 2 detik...</span>`
+                  : `
+                  <button id="btn-tr-neg-start" class="btn btn-sm" type="button">${icon("alert")}<span>Rekam Suara Pengganggu (Opsional)</span></button>
+                  ${devMode ? `<button id="btn-tr-sim-pair" class="btn btn-sm btn-ghost" type="button">Simulasi 1 Pasang (Dev)</button>` : ""}
+                `
             }
           </div>
         `
@@ -117,32 +90,40 @@ export function renderClapWizardView(state: JarvisAppState): string {
       ${
         step3Active
           ? `
-          <div class="sample-slots" aria-label="Slot sampel selesai">${slotsHtml}</div>
-          <div class="toast-actions">
+          <div class="pulse-orbs">${orbsHtml}</div>
+          <h2 class="section-title" style="font-size:20px">
+            ${tr.last_matched === true ? "Terdeteksi!" : tr.profile_saved ? "Coba tepuk tangan 2x bebas" : "Hampir selesai!"}
+          </h2>
+          <p class="muted-text" style="max-width:460px">
+            ${
+              tr.profile_saved
+                ? "Coba tepuk dari dekat, sedang, atau jauh untuk memastikan JARVIS merespons nyaman."
+                : "Simpan profil tepukan ini agar JARVIS siap merespons gaya tepukmu."
+            }
+          </p>
+          <div class="row-wrap" style="justify-content:center;margin-top:8px">
             ${
               !tr.profile_saved
-                ? `<button id="btn-tr-finalize" class="btn btn-primary" type="button">${icon("check")}<span>Simpan ke clap_profile.json</span></button>`
+                ? `
+                  <button id="btn-tr-neg-start" class="btn" type="button">Rekam Contoh Noise (Opsional)</button>
+                  <button id="btn-tr-finalize" class="btn btn-primary" type="button">${icon("check")}<span>Simpan &amp; Uji Coba</span></button>
+                `
                 : `
-                <button id="btn-tr-test-clap" class="btn btn-primary" type="button">${icon("clap")}<span>Uji Tepuk Valid</span></button>
-                <button id="btn-tr-test-thud" class="btn" type="button">${icon("alert")}<span>Uji Tolak Gebrakan</span></button>
-              `
+                  <button id="btn-tr-finish-back" class="btn btn-primary" type="button">${icon("check")}<span>Selesai &amp; Pakai JARVIS</span></button>
+                  ${devMode ? `<button id="btn-tr-test-clap" class="btn btn-sm btn-ghost" type="button">Uji Tepuk (Dev)</button>` : ""}
+                `
             }
           </div>
-          ${
-            tr.last_matched !== null
-              ? `<div class="diag-card" style="border-color:${tr.last_matched ? "var(--status-standby)" : "var(--status-warn)"};background:${tr.last_matched ? "var(--status-standby-dim)" : "var(--status-warn-dim)"}">
-                  <span>${tr.last_matched ? "COCOK — profil tepukan mengenali pola ini." : "DITOLAK — bukan tepukan yang cocok dengan profil."}</span>
-                  <strong class="tabular">${tr.last_score_percent ?? 0}% (threshold ${thresholdPct}%)</strong>
-                </div>`
-              : ""
-          }
         `
           : ""
       }
-
-      <div class="section-meta">
-        ${state.micAvailable ? "Mikrofon fisik terdeteksi — kamu bisa langsung tepuk tangan 2x." : "Mode headless/tanpa mikrofon fisik — tombol Simulasi menyuntikkan gelombang sintetis asli ke DSP/MFCC Python."}
-      </div>
     </section>
+
+    <div class="glass-panel">
+      <div class="section-heading">
+        <h3 class="section-title" style="font-size:14.5px">Tips Akurasi</h3>
+      </div>
+      <p class="muted-text">Tidak wajib melatih dulu — detektor universal JARVIS langsung aktif otomatis. Jika suatu saat JARVIS salah terpanggil karena ketikan keyboard atau suara lain, klik tombol <strong>"Bukan tepukan"</strong> di layar utama agar pola itu langsung diblokir.</p>
+    </div>
   `;
 }

@@ -502,4 +502,124 @@ export class JarvisBridge {
     const res = await this.httpJson<{ mic_muted: boolean }>("/api/audio/toggle_mute", { method: "POST" });
     return res.mic_muted;
   }
+
+  // v2.0 Model Manager, Mic Switcher, False-Trigger, Routines, Folder Peek & File Open
+  public async getModelsStatus(): Promise<Record<string, unknown>> {
+    if (this.isTauri) return this.sendWorkerRpc("stt_parser", "models.status", {});
+    return this.httpJson<Record<string, unknown>>("/api/models/status");
+  }
+
+  public async downloadModels(sttModel: string, includeEmbedding = true): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("stt_parser", "models.download", {
+        stt_model: sttModel,
+        include_embedding: includeEmbedding,
+      });
+    }
+    return this.httpJson<Record<string, unknown>>("/api/models/download", {
+      method: "POST",
+      body: JSON.stringify({ stt_model: sttModel, include_embedding: includeEmbedding }),
+    });
+  }
+
+  public async listAudioDevices(): Promise<Array<{ index: number; name: string; is_default?: boolean }>> {
+    try {
+      if (this.isTauri) {
+        const res = await this.sendAudioRpc<{ devices?: Array<{ index: number; name: string; is_default?: boolean }> }>(
+          "audio.list_devices",
+        );
+        return res.devices ?? [];
+      }
+      const res = await this.httpJson<{ devices?: Array<{ index: number; name: string; is_default?: boolean }> }>(
+        "/api/audio/devices",
+      );
+      return res.devices ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  public async selectAudioDevice(deviceIndex: number | null): Promise<void> {
+    if (this.isTauri) {
+      await this.sendAudioRpc("audio.select_device", { device_index: deviceIndex });
+      await this.sendWorkerRpc("stt_parser", "stt.select_device", { device_index: deviceIndex });
+      return;
+    }
+    await this.httpJson("/api/audio/device", {
+      method: "POST",
+      body: JSON.stringify({ device_index: deviceIndex }),
+    });
+  }
+
+  public async markFalseTrigger(): Promise<{ added?: number; message?: string }> {
+    if (this.isTauri) return this.sendAudioRpc("audio.mark_false_trigger", {});
+    return this.httpJson("/api/audio/false-trigger", { method: "POST" });
+  }
+
+  public async listRoutines(): Promise<{ presets: Array<Record<string, unknown>>; routines: Array<Record<string, unknown>> }> {
+    if (this.isTauri) {
+      const [p, r] = await Promise.all([
+        this.sendWorkerRpc<{ presets?: Array<Record<string, unknown>> }>("automation", "routines.presets", {}),
+        this.sendWorkerRpc<{ routines?: Array<Record<string, unknown>> }>("automation", "routines.list", {}),
+      ]);
+      return { presets: p.presets ?? [], routines: r.routines ?? [] };
+    }
+    return this.httpJson("/api/routines");
+  }
+
+  public async saveRoutine(data: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (this.isTauri) return this.sendWorkerRpc("automation", "routines.save", data);
+    return this.httpJson("/api/routines", { method: "POST", body: JSON.stringify(data) });
+  }
+
+  public async parseRoutineText(text: string): Promise<Record<string, unknown>> {
+    if (this.isTauri) return this.sendWorkerRpc("automation", "routines.parse_text", { text });
+    return this.httpJson("/api/routines/parse", { method: "POST", body: JSON.stringify({ text }) });
+  }
+
+  public async toggleRoutine(id: number, enabled: boolean): Promise<Record<string, unknown>> {
+    if (this.isTauri) return this.sendWorkerRpc("automation", "routines.toggle", { id, enabled });
+    return this.httpJson(`/api/routines/${id}/toggle`, { method: "POST", body: JSON.stringify({ enabled }) });
+  }
+
+  public async deleteRoutine(id: number): Promise<Record<string, unknown>> {
+    if (this.isTauri) return this.sendWorkerRpc("automation", "routines.delete", { id });
+    return this.httpJson(`/api/routines/${id}`, { method: "DELETE" });
+  }
+
+  public async runRoutine(id: number): Promise<Record<string, unknown>> {
+    if (this.isTauri) return this.sendWorkerRpc("automation", "routines.run", { id });
+    return this.httpJson(`/api/routines/${id}/run`, { method: "POST" });
+  }
+
+  public async runPresetRoutine(name: string): Promise<Record<string, unknown>> {
+    if (this.isTauri) return this.sendWorkerRpc("automation", "routines.run", { name_or_phrase: name });
+    return this.httpJson("/api/routines/run-preset", { method: "POST", body: JSON.stringify({ name }) });
+  }
+
+  public async peekFolder(path: string): Promise<{ path: string; items: Array<Record<string, unknown>> }> {
+    if (this.isTauri) return { path, items: [] };
+    return this.httpJson("/api/folder/peek", { method: "POST", body: JSON.stringify({ path }) });
+  }
+
+  public async openLocalPath(path: string): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      await invoke("open_local_path", { path });
+      return { opened: true, path };
+    }
+    return this.httpJson("/api/file/open", { method: "POST", body: JSON.stringify({ path }) });
+  }
+
+  public async learnCorrection(phrase: string, targetIntent: string): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("stt_parser", "nlu.learn_correction", {
+        phrase,
+        target_intent: targetIntent,
+      });
+    }
+    return this.httpJson("/api/nlu/corrections", {
+      method: "POST",
+      body: JSON.stringify({ phrase, target_intent: targetIntent }),
+    });
+  }
 }
