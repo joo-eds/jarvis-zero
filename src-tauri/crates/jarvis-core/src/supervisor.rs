@@ -66,6 +66,7 @@ struct ManagedSlot {
     repo_root: PathBuf,
     data_dir: Option<PathBuf>,
     headless: bool,
+    extra_env: Vec<(String, String)>,
     active: Option<ActiveWorker>,
 }
 
@@ -145,6 +146,7 @@ impl WorkerSupervisor {
                     repo_root: PathBuf::new(),
                     data_dir: None,
                     headless: false,
+                    extra_env: Vec::new(),
                     active: None,
                 },
             );
@@ -221,6 +223,7 @@ impl WorkerSupervisor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn register_and_start_python_worker(
         &self,
         name: &str,
@@ -231,6 +234,32 @@ impl WorkerSupervisor {
         repo_root: PathBuf,
         data_dir: Option<PathBuf>,
         headless: bool,
+    ) -> Result<u32, SupervisorError> {
+        self.register_and_start_python_worker_with_env(
+            name,
+            phase,
+            description,
+            python_bin,
+            module_name,
+            repo_root,
+            data_dir,
+            headless,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_and_start_python_worker_with_env(
+        &self,
+        name: &str,
+        phase: &str,
+        description: &str,
+        python_bin: PathBuf,
+        module_name: &str,
+        repo_root: PathBuf,
+        data_dir: Option<PathBuf>,
+        headless: bool,
+        extra_env: Vec<(String, String)>,
     ) -> Result<u32, SupervisorError> {
         {
             let mut guard = self.slots.lock().unwrap();
@@ -252,11 +281,50 @@ impl WorkerSupervisor {
                     repo_root,
                     data_dir,
                     headless,
+                    extra_env,
                     active: None,
                 },
             );
         }
         Self::spawn_slot(&self.slots, name, &self.on_notification, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_lazy_python_worker(
+        &self,
+        name: &str,
+        phase: &str,
+        description: &str,
+        python_bin: PathBuf,
+        module_name: &str,
+        repo_root: PathBuf,
+        data_dir: Option<PathBuf>,
+        headless: bool,
+        extra_env: Vec<(String, String)>,
+    ) {
+        let mut guard = self.slots.lock().unwrap();
+        guard.insert(
+            name.to_string(),
+            ManagedSlot {
+                info: WorkerInfo {
+                    name: name.to_string(),
+                    phase: phase.to_string(),
+                    description: description.to_string(),
+                    state: WorkerState::Stopped,
+                    pid: None,
+                    uptime_s: 0,
+                    restart_count: 0,
+                    last_error: None,
+                },
+                python_bin,
+                module_name: module_name.to_string(),
+                repo_root,
+                data_dir,
+                headless,
+                extra_env,
+                active: None,
+            },
+        );
     }
 
     fn spawn_slot(
@@ -265,7 +333,7 @@ impl WorkerSupervisor {
         callback: &NotificationCallback,
         is_restart: bool,
     ) -> Result<u32, SupervisorError> {
-        let (python_bin, module_name, repo_root, data_dir, headless) = {
+        let (python_bin, module_name, repo_root, data_dir, headless, extra_env) = {
             let mut guard = slots.lock().unwrap();
             let slot = guard
                 .get_mut(name)
@@ -283,6 +351,7 @@ impl WorkerSupervisor {
                 slot.repo_root.clone(),
                 slot.data_dir.clone(),
                 slot.headless,
+                slot.extra_env.clone(),
             )
         };
 
@@ -295,6 +364,10 @@ impl WorkerSupervisor {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
 
         if let Some(dir) = data_dir {
             cmd.env("JARVIS_DATA_DIR", dir);
@@ -400,6 +473,19 @@ impl WorkerSupervisor {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, SupervisorError> {
+        let needs_lazy_spawn = {
+            let guard = self.slots.lock().unwrap();
+            let slot = guard
+                .get(name)
+                .ok_or_else(|| SupervisorError::NotFound(name.to_string()))?;
+            slot.active.is_none()
+                && !slot.module_name.is_empty()
+                && slot.info.state != WorkerState::Planned
+        };
+        if needs_lazy_spawn {
+            Self::spawn_slot(&self.slots, name, &self.on_notification, false)?;
+        }
+
         let (stdin, pending, id) = {
             let guard = self.slots.lock().unwrap();
             let slot = guard
@@ -482,6 +568,183 @@ impl WorkerSupervisor {
             }
         }
     }
+}
+
+/// Starts a lightweight localhost HTTP RPC bridge so `dispatcher_worker.py` can route
+/// calls through the single Rust `WorkerSupervisor` (zero duplicate Python workers!).
+pub fn start_local_rpc_bridge(supervisor: Arc<WorkerSupervisor>) -> std::io::Result<(u16, String)> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    let mut hasher1 = RandomState::new().build_hasher();
+    hasher1.write_u32(std::process::id());
+    hasher1.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    let mut hasher2 = RandomState::new().build_hasher();
+    hasher2.write_u64(hasher1.finish().rotate_left(17));
+    let token = format!("{:016x}{:016x}", hasher1.finish(), hasher2.finish());
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let auth_header_val = format!("Bearer {token}");
+
+    thread::spawn(move || {
+        for stream_res in listener.incoming() {
+            let Ok(mut stream) = stream_res else {
+                continue;
+            };
+            let sup = Arc::clone(&supervisor);
+            let expected_auth = auth_header_val.clone();
+            thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+                let mut buf = vec![0u8; 4096];
+                let mut raw: Vec<u8> = Vec::with_capacity(2048);
+                let header_end = loop {
+                    match stream.read(&mut buf) {
+                        Ok(0) => return,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos;
+                            }
+                            if raw.len() > 64 * 1024 {
+                                let _ = write_http_json(
+                                    &mut stream,
+                                    "400 Bad Request",
+                                    &serde_json::json!({"ok": false, "error": "Headers too large"}),
+                                );
+                                return;
+                            }
+                        }
+                        Err(_) => return,
+                    }
+                };
+
+                let head_str = String::from_utf8_lossy(&raw[..header_end]);
+                let mut lines = head_str.lines();
+                let req_line = lines.next().unwrap_or("");
+                if !req_line.starts_with("POST /rpc ") {
+                    let _ = write_http_json(
+                        &mut stream,
+                        "404 Not Found",
+                        &serde_json::json!({"ok": false, "error": "Not found"}),
+                    );
+                    return;
+                }
+
+                let mut content_length: usize = 0;
+                let mut authorized = false;
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        let key = k.trim().to_ascii_lowercase();
+                        let val = v.trim();
+                        if key == "content-length" {
+                            content_length = val.parse::<usize>().unwrap_or(0);
+                        } else if key == "authorization" && val == expected_auth {
+                            authorized = true;
+                        }
+                    }
+                }
+
+                if !authorized {
+                    let _ = write_http_json(
+                        &mut stream,
+                        "401 Unauthorized",
+                        &serde_json::json!({"ok": false, "error": "Unauthorized"}),
+                    );
+                    return;
+                }
+
+                if content_length > 4 * 1024 * 1024 {
+                    let _ = write_http_json(
+                        &mut stream,
+                        "413 Payload Too Large",
+                        &serde_json::json!({"ok": false, "error": "Body too large"}),
+                    );
+                    return;
+                }
+
+                let body_start = header_end + 4;
+                while raw.len() < body_start + content_length {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                        Err(_) => return,
+                    }
+                }
+                let body_end = (body_start + content_length).min(raw.len());
+                let body_bytes = &raw[body_start..body_end];
+                let payload: Value = match serde_json::from_slice(body_bytes) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let _ = write_http_json(
+                            &mut stream,
+                            "400 Bad Request",
+                            &serde_json::json!({"ok": false, "error": err.to_string()}),
+                        );
+                        return;
+                    }
+                };
+
+                let worker = payload["worker"].as_str().unwrap_or("");
+                let method = payload["method"].as_str().unwrap_or("");
+                let params = payload
+                    .get("params")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let timeout_ms = payload
+                    .get("timeout_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(20_000)
+                    .clamp(500, 60_000);
+
+                if worker.is_empty() || method.is_empty() {
+                    let _ = write_http_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &serde_json::json!({"ok": false, "error": "Missing worker or method"}),
+                    );
+                    return;
+                }
+
+                let resp = match sup.send_request(
+                    worker,
+                    method,
+                    params,
+                    Duration::from_millis(timeout_ms),
+                ) {
+                    Ok(result) => serde_json::json!({"ok": true, "result": result}),
+                    Err(err) => serde_json::json!({"ok": false, "error": err.to_string()}),
+                };
+                let _ = write_http_json(&mut stream, "200 OK", &resp);
+            });
+        }
+    });
+
+    Ok((port, token))
+}
+
+fn write_http_json(
+    stream: &mut std::net::TcpStream,
+    status: &str,
+    body: &Value,
+) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&bytes)?;
+    stream.flush()
 }
 
 impl Drop for WorkerSupervisor {

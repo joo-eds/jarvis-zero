@@ -329,6 +329,20 @@ CREATE TABLE IF NOT EXISTS routines (
     last_run_summary TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- v3.0: Persistent Task / To-Do manager
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    status TEXT NOT NULL DEFAULT 'todo',
+    due_at TEXT,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, id DESC);
 """
 
 SETTINGS_DB_DDL = """

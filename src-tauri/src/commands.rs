@@ -14,13 +14,13 @@ use tauri::{
 
 pub struct AppState {
     pub paths: JarvisPaths,
-    pub settings: Mutex<SettingsStore>,
-    pub db: Mutex<JarvisDb>,
+    pub settings: Arc<Mutex<SettingsStore>>,
+    pub db: Arc<Mutex<JarvisDb>>,
     pub supervisor: Arc<WorkerSupervisor>,
-    pub telemetry: Mutex<TelemetryCollector>,
-    pub prev_hwnd: Mutex<isize>,
-    pub current_tray_state: Mutex<String>,
-    pub sticky_cards: Mutex<HashMap<String, Value>>,
+    pub telemetry: Arc<Mutex<TelemetryCollector>>,
+    pub prev_hwnd: Arc<Mutex<isize>>,
+    pub current_tray_state: Arc<Mutex<String>>,
+    pub sticky_cards: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 pub fn update_tray_icon_state(app: &AppHandle, state: &str) {
@@ -54,7 +54,7 @@ pub fn summon_hud(app: &AppHandle, state: &AppState, reason: &str) {
         *state.prev_hwnd.lock().unwrap() = hwnd;
 
         if let Some(rect) = get_cursor_monitor_work_area() {
-            // v2.0 Full-Screen Display with 70% dark translucent overlay over cursor monitor
+            // v3.0 Full-Screen Cyber-Vignette Display over cursor monitor
             let w = rect.width.max(900) as u32;
             let h = rect.height.max(580) as u32;
             let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
@@ -62,12 +62,18 @@ pub fn summon_hud(app: &AppHandle, state: &AppState, reason: &str) {
         }
         let _ = win.show();
         let _ = win.set_focus();
-        let _ = state.supervisor.send_request(
-            "audio_wake",
-            "audio.set_fft_streaming",
-            json!({"enabled": true}),
-            Duration::from_secs(2),
-        );
+
+        // Non-blocking FFT streaming toggle so HUD summon stays instant (<5ms).
+        let sup = Arc::clone(&state.supervisor);
+        std::thread::spawn(move || {
+            let _ = sup.send_request(
+                "audio_wake",
+                "audio.set_fft_streaming",
+                json!({"enabled": true}),
+                Duration::from_secs(2),
+            );
+        });
+
         *state.current_tray_state.lock().unwrap() = "listening".to_string();
         update_tray_icon_state(app, "listening");
         let _ = app.emit("jarvis://summoned", json!({"reason": reason}));
@@ -77,154 +83,214 @@ pub fn summon_hud(app: &AppHandle, state: &AppState, reason: &str) {
     }
 }
 
-#[tauri::command]
-pub fn get_settings(state: State<'_, AppState>) -> Result<JarvisSettings, String> {
-    state.settings.lock().unwrap().load().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn update_settings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    settings: JarvisSettings,
-) -> Result<JarvisSettings, String> {
-    let saved = state
-        .settings
+pub fn toggle_mic_mute_blocking(
+    app: &AppHandle,
+    settings: &Arc<Mutex<SettingsStore>>,
+    supervisor: &Arc<WorkerSupervisor>,
+    current_tray_state: &Arc<Mutex<String>>,
+) -> Result<bool, String> {
+    let mut cfg = settings.lock().unwrap().load().map_err(|e| e.to_string())?;
+    cfg.mic_muted = !cfg.mic_muted;
+    let saved = settings
         .lock()
         .unwrap()
-        .save(&settings)
+        .save(&cfg)
         .map_err(|e| e.to_string())?;
-
-    let _ = state.supervisor.send_request(
-        "audio_wake",
-        "audio.update_config",
-        json!({
-            "sensitivity_multiplier": saved.sensitivity_multiplier,
-            "adaptive_noise_floor": saved.adaptive_noise_floor,
-            "min_interval_ms": saved.min_interval_ms,
-            "max_interval_ms": saved.max_interval_ms,
-            "cooldown_ms": saved.cooldown_ms,
-            "loopback_suppression": saved.loopback_suppression,
-        }),
-        Duration::from_secs(2),
-    );
-    let _ = state.supervisor.send_request(
+    let _ = supervisor.send_request(
         "audio_wake",
         "audio.set_muted",
         json!({"muted": saved.mic_muted}),
         Duration::from_secs(2),
     );
-    let _ = state.supervisor.send_request(
-        "audio_wake",
-        "gesture.configure",
-        json!({
-            "triple_clap_enabled": saved.triple_clap_enabled,
-            "triple_clap_command": saved.triple_clap_command,
-        }),
-        Duration::from_secs(2),
-    );
-    let _ = state.supervisor.send_request(
-        "stt_parser",
-        "tts.set_muted",
-        json!({"muted": saved.tts_muted}),
-        Duration::from_secs(2),
-    );
-
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = set_windows_autostart(saved.autostart_windows, &exe.to_string_lossy());
-    }
-
-    let tray_state = if saved.mic_muted {
-        "muted"
-    } else {
-        "standby"
-    };
-    *state.current_tray_state.lock().unwrap() = tray_state.to_string();
-    update_tray_icon_state(&app, tray_state);
-
-    let _ = state
-        .db
-        .lock()
-        .unwrap()
-        .log_action("update_settings", "ok", 4, None, None);
-
-    Ok(saved)
+    let next_tray = if saved.mic_muted { "muted" } else { "standby" };
+    *current_tray_state.lock().unwrap() = next_tray.to_string();
+    update_tray_icon_state(app, next_tray);
+    Ok(saved.mic_muted)
 }
 
 #[tauri::command]
-pub fn get_telemetry(state: State<'_, AppState>) -> TelemetrySnapshot {
-    let workers = state.supervisor.list_workers();
-    state.telemetry.lock().unwrap().collect(workers)
+pub async fn get_settings(state: State<'_, AppState>) -> Result<JarvisSettings, String> {
+    let settings = Arc::clone(&state.settings);
+    tauri::async_runtime::spawn_blocking(move || {
+        settings.lock().unwrap().load().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_workers(state: State<'_, AppState>) -> Vec<WorkerInfo> {
-    state.supervisor.list_workers()
-}
-
-#[tauri::command]
-pub fn restart_worker(state: State<'_, AppState>, name: String) -> Result<u32, String> {
-    let t0 = Instant::now();
-    let res = state.supervisor.restart_worker(&name);
-    let ms = t0.elapsed().as_millis() as i64;
-    match res {
-        Ok(pid) => {
-            let _ = state.db.lock().unwrap().log_action(
-                &format!("restart_worker:{name}"),
-                "ok",
-                ms,
-                None,
-                None,
-            );
-            Ok(pid)
-        }
-        Err(err) => {
-            let msg = err.to_string();
-            let _ = state.db.lock().unwrap().log_action(
-                &format!("restart_worker:{name}"),
-                "error",
-                ms,
-                Some(&msg),
-                None,
-            );
-            Err(msg)
-        }
-    }
-}
-
-#[tauri::command]
-pub fn send_audio_rpc(
+pub async fn update_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
-    method: String,
-    params: Option<Value>,
-) -> Result<Value, String> {
-    state
-        .supervisor
-        .send_request(
+    settings: JarvisSettings,
+) -> Result<JarvisSettings, String> {
+    let settings_store = Arc::clone(&state.settings);
+    let supervisor = Arc::clone(&state.supervisor);
+    let db = Arc::clone(&state.db);
+    let tray_slot = Arc::clone(&state.current_tray_state);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = settings_store
+            .lock()
+            .unwrap()
+            .save(&settings)
+            .map_err(|e| e.to_string())?;
+
+        let _ = supervisor.send_request(
             "audio_wake",
-            &method,
-            params.unwrap_or_else(|| json!({})),
-            Duration::from_secs(6),
-        )
+            "audio.update_config",
+            json!({
+                "sensitivity_multiplier": saved.sensitivity_multiplier,
+                "adaptive_noise_floor": saved.adaptive_noise_floor,
+                "min_interval_ms": saved.min_interval_ms,
+                "max_interval_ms": saved.max_interval_ms,
+                "cooldown_ms": saved.cooldown_ms,
+                "loopback_suppression": saved.loopback_suppression,
+            }),
+            Duration::from_secs(2),
+        );
+        let _ = supervisor.send_request(
+            "audio_wake",
+            "audio.set_muted",
+            json!({"muted": saved.mic_muted}),
+            Duration::from_secs(2),
+        );
+        let _ = supervisor.send_request(
+            "audio_wake",
+            "gesture.configure",
+            json!({
+                "triple_clap_enabled": saved.triple_clap_enabled,
+                "triple_clap_command": saved.triple_clap_command,
+            }),
+            Duration::from_secs(2),
+        );
+        let _ = supervisor.send_request(
+            "stt_parser",
+            "tts.set_muted",
+            json!({"muted": saved.tts_muted}),
+            Duration::from_secs(2),
+        );
+
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = set_windows_autostart(saved.autostart_windows, &exe.to_string_lossy());
+        }
+
+        let tray_state = if saved.mic_muted {
+            "muted"
+        } else {
+            "standby"
+        };
+        *tray_slot.lock().unwrap() = tray_state.to_string();
+        update_tray_icon_state(&app, tray_state);
+
+        let _ = db
+            .lock()
+            .unwrap()
+            .log_action("update_settings", "ok", 4, None, None);
+
+        Ok(saved)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_telemetry(state: State<'_, AppState>) -> Result<TelemetrySnapshot, String> {
+    let supervisor = Arc::clone(&state.supervisor);
+    let telemetry = Arc::clone(&state.telemetry);
+    tauri::async_runtime::spawn_blocking(move || {
+        let workers = supervisor.list_workers();
+        telemetry.lock().unwrap().collect(workers)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_workers(state: State<'_, AppState>) -> Result<Vec<WorkerInfo>, String> {
+    let supervisor = Arc::clone(&state.supervisor);
+    tauri::async_runtime::spawn_blocking(move || supervisor.list_workers())
+        .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn send_worker_rpc(
+pub async fn restart_worker(state: State<'_, AppState>, name: String) -> Result<u32, String> {
+    let supervisor = Arc::clone(&state.supervisor);
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let t0 = Instant::now();
+        let res = supervisor.restart_worker(&name);
+        let ms = t0.elapsed().as_millis() as i64;
+        match res {
+            Ok(pid) => {
+                let _ = db.lock().unwrap().log_action(
+                    &format!("restart_worker:{name}"),
+                    "ok",
+                    ms,
+                    None,
+                    None,
+                );
+                Ok(pid)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                let _ = db.lock().unwrap().log_action(
+                    &format!("restart_worker:{name}"),
+                    "error",
+                    ms,
+                    Some(&msg),
+                    None,
+                );
+                Err(msg)
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn send_audio_rpc(
+    state: State<'_, AppState>,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    let supervisor = Arc::clone(&state.supervisor);
+    tauri::async_runtime::spawn_blocking(move || {
+        supervisor
+            .send_request(
+                "audio_wake",
+                &method,
+                params.unwrap_or_else(|| json!({})),
+                Duration::from_secs(6),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn send_worker_rpc(
     state: State<'_, AppState>,
     worker: String,
     method: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
-    state
-        .supervisor
-        .send_request(
-            &worker,
-            &method,
-            params.unwrap_or_else(|| json!({})),
-            Duration::from_secs(12),
-        )
-        .map_err(|e| e.to_string())
+    let supervisor = Arc::clone(&state.supervisor);
+    tauri::async_runtime::spawn_blocking(move || {
+        supervisor
+            .send_request(
+                &worker,
+                &method,
+                params.unwrap_or_else(|| json!({})),
+                Duration::from_secs(18),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -235,48 +301,44 @@ pub fn show_hud(app: AppHandle, state: State<'_, AppState>) {
 #[tauri::command]
 pub fn hide_hud(app: AppHandle, win: WebviewWindow, state: State<'_, AppState>) {
     let _ = win.hide();
-    let _ = state.supervisor.send_request(
-        "audio_wake",
-        "audio.set_fft_streaming",
-        json!({"enabled": false}),
-        Duration::from_secs(2),
-    );
-    let muted = state
-        .settings
-        .lock()
-        .unwrap()
-        .load()
-        .map(|s| s.mic_muted)
-        .unwrap_or(false);
-    let next_tray = if muted { "muted" } else { "standby" };
-    *state.current_tray_state.lock().unwrap() = next_tray.to_string();
-    update_tray_icon_state(&app, next_tray);
+    let sup = Arc::clone(&state.supervisor);
+    std::thread::spawn(move || {
+        let _ = sup.send_request(
+            "audio_wake",
+            "audio.set_fft_streaming",
+            json!({"enabled": false}),
+            Duration::from_secs(2),
+        );
+    });
+    let settings = Arc::clone(&state.settings);
+    let tray_slot = Arc::clone(&state.current_tray_state);
+    std::thread::spawn(move || {
+        let muted = settings
+            .lock()
+            .unwrap()
+            .load()
+            .map(|s| s.mic_muted)
+            .unwrap_or(false);
+        let next_tray = if muted { "muted" } else { "standby" };
+        *tray_slot.lock().unwrap() = next_tray.to_string();
+        update_tray_icon_state(&app, next_tray);
+    });
 }
 
 #[tauri::command]
-pub fn toggle_mic_mute(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
-    let mut cfg = state.settings.lock().unwrap().load().map_err(|e| e.to_string())?;
-    cfg.mic_muted = !cfg.mic_muted;
-    let saved = state
-        .settings
-        .lock()
-        .unwrap()
-        .save(&cfg)
-        .map_err(|e| e.to_string())?;
-    let _ = state.supervisor.send_request(
-        "audio_wake",
-        "audio.set_muted",
-        json!({"muted": saved.mic_muted}),
-        Duration::from_secs(2),
-    );
-    let next_tray = if saved.mic_muted { "muted" } else { "standby" };
-    *state.current_tray_state.lock().unwrap() = next_tray.to_string();
-    update_tray_icon_state(&app, next_tray);
-    Ok(saved.mic_muted)
+pub async fn toggle_mic_mute(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    let settings = Arc::clone(&state.settings);
+    let supervisor = Arc::clone(&state.supervisor);
+    let tray_slot = Arc::clone(&state.current_tray_state);
+    tauri::async_runtime::spawn_blocking(move || {
+        toggle_mic_mute_blocking(&app, &settings, &supervisor, &tray_slot)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn execute_command(
+pub async fn execute_command(
     app: AppHandle,
     state: State<'_, AppState>,
     command: String,
@@ -284,6 +346,9 @@ pub fn execute_command(
     region: Option<Value>,
 ) -> Result<Value, String> {
     let prev_hwnd = *state.prev_hwnd.lock().unwrap();
+    let supervisor = Arc::clone(&state.supervisor);
+    let settings = Arc::clone(&state.settings);
+    let tray_slot = Arc::clone(&state.current_tray_state);
     let lower = command.trim().to_lowercase();
 
     let is_screenshot = lower.contains("screenshot")
@@ -298,29 +363,39 @@ pub fn execute_command(
     if is_screenshot {
         if let Some(ref win) = main_win {
             let _ = win.hide();
-            std::thread::sleep(Duration::from_millis(150));
         }
     }
 
-    if confirmed == Some(true)
-        && (lower.contains("ketik") || lower.contains("autotype") || lower.contains("auto type"))
-        && prev_hwnd != 0
-    {
-        let _ = restore_foreground_hwnd(prev_hwnd);
-    }
+    let app_clone = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        if is_screenshot {
+            std::thread::sleep(Duration::from_millis(150));
+        }
 
-    let res = state.supervisor.send_request(
-        "dispatcher",
-        "dispatcher.execute",
-        json!({
-            "command": command,
-            "prev_hwnd": prev_hwnd,
-            "confirmed": confirmed.unwrap_or(false),
-            "region": region,
-            "skip_screenshot_delay": true,
-        }),
-        Duration::from_secs(15),
-    );
+        if confirmed == Some(true)
+            && (lower.contains("ketik") || lower.contains("autotype") || lower.contains("auto type"))
+            && prev_hwnd != 0
+        {
+            let _ = restore_foreground_hwnd(prev_hwnd);
+        }
+
+        let rpc_res = supervisor.send_request(
+            "dispatcher",
+            "dispatcher.execute",
+            json!({
+                "command": command,
+                "prev_hwnd": prev_hwnd,
+                "confirmed": confirmed.unwrap_or(false),
+                "region": region,
+                "skip_screenshot_delay": true,
+            }),
+            Duration::from_secs(20),
+        );
+
+        rpc_res.map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     if is_screenshot {
         if let Some(ref win) = main_win {
@@ -329,64 +404,94 @@ pub fn execute_command(
         }
     }
 
-    let payload = res.map_err(|e| e.to_string())?;
+    let payload = res?;
+
     if payload["action"] == "hide" {
         if let Some(win) = main_win {
-            hide_hud(app.clone(), win, state);
+            let _ = win.hide();
+            let sup = Arc::clone(&state.supervisor);
+            std::thread::spawn(move || {
+                let _ = sup.send_request(
+                    "audio_wake",
+                    "audio.set_fft_streaming",
+                    json!({"enabled": false}),
+                    Duration::from_secs(2),
+                );
+            });
+            std::thread::spawn(move || {
+                let muted = settings
+                    .lock()
+                    .unwrap()
+                    .load()
+                    .map(|s| s.mic_muted)
+                    .unwrap_or(false);
+                let next_tray = if muted { "muted" } else { "standby" };
+                *tray_slot.lock().unwrap() = next_tray.to_string();
+                update_tray_icon_state(&app_clone, next_tray);
+            });
         }
     }
+
     Ok(payload)
 }
 
 #[tauri::command]
-pub fn execute_phase1_command(
+pub async fn execute_phase1_command(
     app: AppHandle,
     state: State<'_, AppState>,
     command: String,
 ) -> Result<Value, String> {
-    execute_command(app, state, command, None, None)
+    execute_command(app, state, command, None, None).await
 }
 
 #[tauri::command]
-pub fn undo_last_action(
+pub async fn undo_last_action(
     state: State<'_, AppState>,
     action_id: Option<i64>,
 ) -> Result<Value, String> {
-    state
-        .supervisor
-        .send_request(
-            "dispatcher",
-            "dispatcher.undo",
-            json!({"action_id": action_id}),
-            Duration::from_secs(10),
-        )
-        .map_err(|e| e.to_string())
+    let supervisor = Arc::clone(&state.supervisor);
+    tauri::async_runtime::spawn_blocking(move || {
+        supervisor
+            .send_request(
+                "dispatcher",
+                "dispatcher.undo",
+                json!({"action_id": action_id}),
+                Duration::from_secs(12),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn resolve_disambiguation(
+pub async fn resolve_disambiguation(
     state: State<'_, AppState>,
     choice: Value,
     confirmed: Option<bool>,
 ) -> Result<Value, String> {
     let prev_hwnd = *state.prev_hwnd.lock().unwrap();
-    state
-        .supervisor
-        .send_request(
-            "dispatcher",
-            "dispatcher.disambiguate",
-            json!({
-                "choice": choice,
-                "prev_hwnd": prev_hwnd,
-                "confirmed": confirmed.unwrap_or(false),
-            }),
-            Duration::from_secs(15),
-        )
-        .map_err(|e| e.to_string())
+    let supervisor = Arc::clone(&state.supervisor);
+    tauri::async_runtime::spawn_blocking(move || {
+        supervisor
+            .send_request(
+                "dispatcher",
+                "dispatcher.disambiguate",
+                json!({
+                    "choice": choice,
+                    "prev_hwnd": prev_hwnd,
+                    "confirmed": confirmed.unwrap_or(false),
+                }),
+                Duration::from_secs(18),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn fill_command_slot(
+pub async fn fill_command_slot(
     state: State<'_, AppState>,
     intent: String,
     slot_name: String,
@@ -395,22 +500,26 @@ pub fn fill_command_slot(
     confirmed: Option<bool>,
 ) -> Result<Value, String> {
     let prev_hwnd = *state.prev_hwnd.lock().unwrap();
-    state
-        .supervisor
-        .send_request(
-            "dispatcher",
-            "dispatcher.fill_slot",
-            json!({
-                "intent": intent,
-                "slot_name": slot_name,
-                "value": value,
-                "slots": slots,
-                "prev_hwnd": prev_hwnd,
-                "confirmed": confirmed.unwrap_or(false),
-            }),
-            Duration::from_secs(15),
-        )
-        .map_err(|e| e.to_string())
+    let supervisor = Arc::clone(&state.supervisor);
+    tauri::async_runtime::spawn_blocking(move || {
+        supervisor
+            .send_request(
+                "dispatcher",
+                "dispatcher.fill_slot",
+                json!({
+                    "intent": intent,
+                    "slot_name": slot_name,
+                    "value": value,
+                    "slots": slots,
+                    "prev_hwnd": prev_hwnd,
+                    "confirmed": confirmed.unwrap_or(false),
+                }),
+                Duration::from_secs(18),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn percent_encode(input: &str) -> String {
@@ -491,58 +600,67 @@ pub fn get_sticky_card(state: State<'_, AppState>, card_id: String) -> Option<Va
 }
 
 #[tauri::command]
-pub fn get_action_log(
+pub async fn get_action_log(
     state: State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<Vec<ActionLogEntry>, String> {
-    state
-        .db
-        .lock()
-        .unwrap()
-        .recent_actions(limit.unwrap_or(25))
-        .map_err(|e| e.to_string())
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        db.lock()
+            .unwrap()
+            .recent_actions(limit.unwrap_or(25))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_vault_cards(
+pub async fn get_vault_cards(
     state: State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<Vec<VaultCard>, String> {
-    let cards = state
-        .db
-        .lock()
-        .unwrap()
-        .list_vault_cards(limit.unwrap_or(12))
-        .map_err(|e| e.to_string())?;
-    Ok(cards)
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        db.lock()
+            .unwrap()
+            .list_vault_cards(limit.unwrap_or(12))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn open_local_path(path: String) -> Result<bool, String> {
-    let clean = path.trim();
+pub async fn open_local_path(path: String) -> Result<bool, String> {
+    let clean = path.trim().to_string();
     if clean.is_empty() {
         return Err("Path kosong.".to_string());
     }
-    #[cfg(target_os = "windows")]
-    {
-        if clean.starts_with("http://") || clean.starts_with("https://") {
-            std::process::Command::new("cmd")
-                .args(["/C", "start", "", clean])
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            if clean.starts_with("http://") || clean.starts_with("https://") {
+                std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &clean])
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                return Ok(true);
+            }
+            std::process::Command::new("explorer")
+                .arg(&clean)
                 .spawn()
                 .map_err(|e| e.to_string())?;
-            return Ok(true);
+            Ok(true)
         }
-        std::process::Command::new("explorer")
-            .arg(clean)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(true);
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = clean;
-        Ok(false)
-    }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = clean;
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

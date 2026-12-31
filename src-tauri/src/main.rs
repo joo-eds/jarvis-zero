@@ -6,12 +6,12 @@ use commands::{
     execute_command, execute_phase1_command, fill_command_slot, get_action_log, get_paths_info,
     get_settings, get_sticky_card, get_telemetry, get_vault_cards, get_workers, hide_hud,
     open_local_path, open_sticky_card, resolve_disambiguation, restart_worker, send_audio_rpc,
-    send_worker_rpc, show_hud, summon_hud, toggle_mic_mute, undo_last_action, update_settings,
-    AppState,
+    send_worker_rpc, show_hud, summon_hud, toggle_mic_mute, toggle_mic_mute_blocking,
+    undo_last_action, update_settings, AppState,
 };
 use jarvis_core::{
-    JarvisDb, JarvisPaths, NotificationCallback, SettingsStore, TelemetryCollector,
-    WorkerSupervisor,
+    start_local_rpc_bridge, JarvisDb, JarvisPaths, NotificationCallback, SettingsStore,
+    TelemetryCollector, WorkerSupervisor,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -122,26 +122,79 @@ fn main() {
     });
 
     let supervisor = Arc::new(WorkerSupervisor::new(notify_cb));
+    let bridge_env: Vec<(String, String)> = match start_local_rpc_bridge(Arc::clone(&supervisor)) {
+        Ok((port, token)) => {
+            tracing::info!("Singleton supervisor RPC bridge listening on 127.0.0.1:{port}");
+            vec![
+                ("JARVIS_SUPERVISOR_PORT".to_string(), port.to_string()),
+                ("JARVIS_SUPERVISOR_TOKEN".to_string(), token),
+            ]
+        }
+        Err(err) => {
+            tracing::warn!("Could not start singleton RPC bridge: {err}");
+            Vec::new()
+        }
+    };
+
     let (repo_root, python_bin) = find_repo_root_and_python();
-    let workers_to_start = [
+
+    // Eager core workers (keep boot RAM/CPU light & receive all real-time notifications!)
+    let eager_workers = [
         (
             "audio_wake",
             "Fase 1",
             "Hybrid DSP + MFCC double-clap wake worker, speaker ID & gestures",
             "workers.audio_wake.worker",
+            Vec::new(),
         ),
         (
             "stt_parser",
             "Fase 2",
-            "Faster-Whisper INT8, Silero VAD 2s, parser 3-lapis & context stack",
+            "Faster-Whisper INT8, Silero VAD 2s, super-NLU & context stack",
             "workers.stt_parser.worker",
+            Vec::new(),
         ),
         (
             "productivity",
             "Fase 3",
-            "Notes Markdown, reminders, clipboard, Vault, DOCX, analytics & Win controls",
+            "Tasks, timers, notes, reminders, clipboard, Vault, Everything-CLI & Win controls",
             "workers.productivity.worker",
+            Vec::new(),
         ),
+        (
+            "automation",
+            "Fase 6",
+            "Proactive triggers, Focus Shield Pomodoro, workspaces & simple Routines",
+            "workers.automation.worker",
+            Vec::new(),
+        ),
+        (
+            "dispatcher",
+            "Fase 2-7",
+            "Central command dispatcher routed via singleton Rust supervisor",
+            "workers.common.dispatcher_worker",
+            bridge_env,
+        ),
+    ];
+
+    for (name, phase, desc, module_name, env) in eager_workers {
+        if let Err(err) = supervisor.register_and_start_python_worker_with_env(
+            name,
+            phase,
+            desc,
+            python_bin.clone(),
+            module_name,
+            repo_root.clone(),
+            Some(paths.root.clone()),
+            false,
+            env,
+        ) {
+            tracing::error!("Could not launch {name} worker: {err}");
+        }
+    }
+
+    // Lazy on-demand workers (started automatically on first RPC — saves >50% idle RAM!)
+    let lazy_workers = [
         (
             "vision",
             "Fase 3",
@@ -161,27 +214,15 @@ fn main() {
             "workers.knowledge.worker",
         ),
         (
-            "automation",
-            "Fase 6",
-            "Proactive triggers, Focus Shield Pomodoro, workspaces & DAG workflows",
-            "workers.automation.worker",
-        ),
-        (
             "devtools",
             "Fase 7",
             "Git status/log/diff, listening ports, processes & safe script runner",
             "workers.devtools.worker",
         ),
-        (
-            "dispatcher",
-            "Fase 2-7",
-            "Central command dispatcher, macro expander, safety gates & Undo executor",
-            "workers.common.dispatcher_worker",
-        ),
     ];
 
-    for (name, phase, desc, module_name) in workers_to_start {
-        if let Err(err) = supervisor.register_and_start_python_worker(
+    for (name, phase, desc, module_name) in lazy_workers {
+        supervisor.register_lazy_python_worker(
             name,
             phase,
             desc,
@@ -190,24 +231,23 @@ fn main() {
             repo_root.clone(),
             Some(paths.root.clone()),
             false,
-        ) {
-            tracing::error!("Could not launch {name} worker: {err}");
-        }
+            Vec::new(),
+        );
     }
 
     let app_state = AppState {
         paths,
-        settings: Mutex::new(settings_store),
-        db: Mutex::new(db),
+        settings: Arc::new(Mutex::new(settings_store)),
+        db: Arc::new(Mutex::new(db)),
         supervisor,
-        telemetry: Mutex::new(TelemetryCollector::new()),
-        prev_hwnd: Mutex::new(0),
-        current_tray_state: Mutex::new(if initial_settings.mic_muted {
+        telemetry: Arc::new(Mutex::new(TelemetryCollector::new())),
+        prev_hwnd: Arc::new(Mutex::new(0)),
+        current_tray_state: Arc::new(Mutex::new(if initial_settings.mic_muted {
             "muted".to_string()
         } else {
             "standby".to_string()
-        }),
-        sticky_cards: Mutex::new(HashMap::new()),
+        })),
+        sticky_cards: Arc::new(Mutex::new(HashMap::new())),
     };
 
     tauri::Builder::default()
@@ -259,8 +299,19 @@ fn main() {
                         summon_hud(app, &state, "tray_menu");
                     }
                     "mute" => {
+                        let app_clone = app.clone();
                         let state = app.state::<AppState>();
-                        let _ = toggle_mic_mute(app.clone(), state);
+                        let settings = Arc::clone(&state.settings);
+                        let supervisor = Arc::clone(&state.supervisor);
+                        let tray_slot = Arc::clone(&state.current_tray_state);
+                        std::thread::spawn(move || {
+                            let _ = toggle_mic_mute_blocking(
+                                &app_clone,
+                                &settings,
+                                &supervisor,
+                                &tray_slot,
+                            );
+                        });
                     }
                     "trainer" => {
                         let state = app.state::<AppState>();

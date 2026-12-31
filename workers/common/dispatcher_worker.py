@@ -8,6 +8,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -172,15 +174,60 @@ class SubprocessWorkerPool:
             c.stop()
 
 
+class SupervisorHttpClient:
+    """Routes dispatcher worker RPCs through the single Rust WorkerSupervisor (zero duplicate workers)."""
+
+    def __init__(self, port: int, token: str) -> None:
+        self.url = f"http://127.0.0.1:{int(port)}/rpc"
+        self.token = token
+
+    def call_worker(self, worker: str, method: str, params: dict[str, Any], timeout: float = 20.0) -> Any:
+        body = json.dumps(
+            {
+                "worker": worker,
+                "method": method,
+                "params": params or {},
+                "timeout_ms": int(timeout * 1000),
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            self.url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.token}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout + 2.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"Supervisor bridge HTTP {exc.code}: {exc.reason}") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"Supervisor bridge call failed for {worker}.{method}: {exc}") from exc
+        if not data.get("ok"):
+            raise RuntimeError(str(data.get("error") or f"RPC failed: {worker}.{method}"))
+        return data.get("result")
+
+
 class DispatcherWorker:
     def __init__(self, call_worker: WorkerCaller | None = None) -> None:
         self.paths = resolve_paths()
         self.repo_root = Path(__file__).resolve().parents[2]
         self.rpc = JsonRpcServer(worker_name="dispatcher")
         self._pool: SubprocessWorkerPool | None = None
+        self._bridge_client: SupervisorHttpClient | None = None
         if call_worker is None:
-            self._pool = SubprocessWorkerPool(self.repo_root, self.paths.root)
-            caller = self._pool.call_worker
+            sup_port = os.environ.get("JARVIS_SUPERVISOR_PORT", "").strip()
+            sup_tok = os.environ.get("JARVIS_SUPERVISOR_TOKEN", "").strip()
+            if sup_port.isdigit() and sup_tok:
+                self._bridge_client = SupervisorHttpClient(int(sup_port), sup_tok)
+                caller = self._bridge_client.call_worker
+                log_stderr(f"Using singleton Rust supervisor bridge on port {sup_port}", worker="dispatcher")
+            else:
+                self._pool = SubprocessWorkerPool(self.repo_root, self.paths.root)
+                caller = self._pool.call_worker
         else:
             caller = call_worker
 
