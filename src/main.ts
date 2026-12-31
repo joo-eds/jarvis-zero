@@ -65,6 +65,7 @@ const autoVm: AutomationViewModel = {
   workspaces: [],
   rules: [],
   macros: [],
+  draftNatural: "",
   draftName: "",
   draftTrigger: "",
   draftSteps: [{ type: "open_app", value: "vscode", label: "Buka VS Code" }],
@@ -1111,10 +1112,13 @@ function bindEvents(): void {
       render();
     });
   });
+  document.getElementById("inp-routine-natural")?.addEventListener("input", (e) => {
+    autoVm.draftNatural = (e.target as HTMLInputElement).value;
+  });
   document.getElementById("routine-natural-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const inp = document.getElementById("inp-routine-natural") as HTMLInputElement | null;
-    const text = inp?.value.trim() ?? "";
+    const text = (inp?.value || autoVm.draftNatural || "").trim();
     if (!text) return;
     const parsed = await bridge.parseRoutineText(text).catch(() => null);
     if (!parsed) return;
@@ -1211,9 +1215,12 @@ function bindEvents(): void {
     store.pushToast({ kind: "ok", title: "Indeks Diperbarui", message: "Perpustakaan siap dicari." });
     void loadDrawerData("knowledge");
   });
+  document.getElementById("lib-search-input")?.addEventListener("input", (e) => {
+    libraryQuery = (e.target as HTMLInputElement).value;
+  });
   document.getElementById("lib-search-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const q = (document.getElementById("lib-search-input") as HTMLInputElement | null)?.value.trim() ?? "";
+    const q = ((document.getElementById("lib-search-input") as HTMLInputElement | null)?.value || libraryQuery).trim();
     libraryQuery = q;
     if (!q) return;
     const [sr, qa] = await Promise.all([

@@ -285,6 +285,7 @@ def run_viewport_audit(
     # 8a. Automation (simple 1-level, presets, natural sentence creator, Focus Timer, NO JSON/DAG textareas)
     page.click(".drawer-nav-item[data-view='automation']")
     page.wait_for_selector("#routine-natural-form", timeout=8000)
+    page.wait_for_selector(".routine-card", timeout=10000)
     auto_text = page.text_content(".drawer-body") or ""
     if "edges_json" in auto_text or "DAG" in auto_text or page.locator("textarea").count() > 0:
         report.fail(f"{vp_tag}:automation_simple", "unexpected JSON/DAG editor or textarea in Automation view")

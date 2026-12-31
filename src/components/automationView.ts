@@ -53,6 +53,7 @@ export interface AutomationViewModel {
   workspaces: WorkspaceSnapshotItem[];
   rules: AutomationRuleItem[];
   macros: MacroItem[];
+  draftNatural?: string;
   draftName: string;
   draftTrigger: string;
   draftSteps: RoutineStepItem[];
@@ -222,6 +223,7 @@ export function renderAutomationView(
           class="input"
           style="flex:1;min-width:220px"
           type="text"
+          value="${esc(vm.draftNatural ?? "")}"
           placeholder="Contoh: kalau aku bilang mode ngoding, buka vscode terus atur volume 30 lalu mulai fokus 45 menit"
         />
         <button class="btn btn-primary btn-sm" type="submit">${icon("sparkles")}<span>Susun Otomatis</span></button>
