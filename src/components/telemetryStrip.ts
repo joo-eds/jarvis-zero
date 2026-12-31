@@ -2,6 +2,13 @@ import type { JarvisAppState } from "../state/store";
 import { esc } from "../utils/html";
 import { icon } from "./icons";
 
+function formatDurationMMSS(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
 export function renderTelemetryStrip(state: JarvisAppState, nowClock: string): string {
   const t = state.telemetry;
   const cpu = t ? `${t.cpu_percent.toFixed(0)}%` : "—";
@@ -25,6 +32,10 @@ export function renderTelemetryStrip(state: JarvisAppState, nowClock: string): s
         ? "err"
         : "ok";
 
+  const focus = state.focusState;
+  const focusActive = focus && focus.state !== "idle";
+  const focusModeLabel = focus?.mode === "short_break" || focus?.mode === "long_break" ? "Break" : "Focus";
+
   return `
     <header class="telemetry-bar" data-tauri-drag-region>
       <div class="brand-mark">
@@ -46,6 +57,14 @@ export function renderTelemetryStrip(state: JarvisAppState, nowClock: string): s
         <span class="metric-cell" title="GPU sensor opsional (NVML/PDH di Windows)">GPU <strong>${esc(gpu)}</strong></span>
         ${tempBat ? `<span class="metric-cell">Temp/Bat <strong>${esc(tempBat)}</strong></span>` : ""}
         <span class="metric-cell">Net <strong>${esc(net)}</strong></span>
+        ${
+          focusActive
+            ? `<button id="btn-telemetry-focus" type="button" class="focus-pill tabular${focus.paused ? " paused" : ""}" title="Buka Focus & Pomodoro Studio">
+                ${icon("clock")}
+                <span>${esc(focusModeLabel)} ${formatDurationMMSS(focus.remaining_s)}</span>
+              </button>`
+            : ""
+        }
       </div>
 
       <div class="telemetry-controls">

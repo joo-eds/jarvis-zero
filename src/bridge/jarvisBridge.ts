@@ -2,7 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   ActionLogEntry,
+  ContextItem,
+  DisambiguationCandidate,
   JarvisSettings,
+  SkillEntry,
+  StickyCardData,
   TelemetrySnapshot,
   VaultCard,
   WorkerInfo,
@@ -20,6 +24,35 @@ export interface CommandResult {
   status: string;
   duration_ms: number;
   prev_hwnd?: number;
+  // Phase 2–7 extended dispatcher fields
+  chained?: boolean;
+  steps?: Array<Record<string, unknown>>;
+  top_3?: DisambiguationCandidate[];
+  disambiguate?: boolean;
+  missing_slots?: string[];
+  slot_prompt?: string;
+  pending_intent?: string;
+  slots?: Record<string, unknown>;
+  risk?: "medium" | "high";
+  summary?: string;
+  needs_confirm?: boolean;
+  confirm?: {
+    risk: "medium" | "high";
+    summary: string;
+    command: string;
+    countdown_s?: number | null;
+    intent?: string;
+    slots?: Record<string, unknown>;
+  } | null;
+  cards?: VaultCard[];
+  result?: Record<string, unknown>;
+}
+
+export interface CaptureRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface BridgeHandlers {
@@ -85,6 +118,7 @@ export class JarvisBridge {
             method?: string;
             params?: Record<string, unknown>;
             reason?: string;
+            view?: string;
           };
           if (msg.type === "worker_event" && msg.worker && msg.method) {
             this.handlers.onWorkerEvent({
@@ -94,6 +128,18 @@ export class JarvisBridge {
             });
           } else if (msg.type === "summoned") {
             this.handlers.onSummoned(msg.reason ?? "dev");
+          } else if (msg.type === "retriggered") {
+            this.handlers.onRetriggered(msg.reason ?? "dev");
+          } else if (msg.type === "navigate" && msg.view) {
+            this.handlers.onNavigate(msg.view);
+          } else if (msg.type && msg.type.includes(".")) {
+            // Direct event relay fallback (e.g., reminder.due, focus.tick, stt.interim)
+            const inferredWorker = msg.worker ?? msg.type.split(".")[0] ?? "dispatcher";
+            this.handlers.onWorkerEvent({
+              worker: inferredWorker,
+              method: msg.type,
+              params: msg.params ?? (msg as unknown as Record<string, unknown>),
+            });
           }
         } catch {
           // Ignore malformed WS frame
@@ -162,9 +208,10 @@ export class JarvisBridge {
 
   public async restartWorker(name: string): Promise<number> {
     if (this.isTauri) return invoke<number>("restart_worker", { name });
-    const res = await this.httpJson<{ pid: number }>(`/api/workers/${encodeURIComponent(name)}/restart`, {
-      method: "POST",
-    });
+    const res = await this.httpJson<{ pid: number }>(
+      `/api/workers/${encodeURIComponent(name)}/restart`,
+      { method: "POST" },
+    );
     return res.pid;
   }
 
@@ -179,11 +226,126 @@ export class JarvisBridge {
     });
   }
 
-  public async executeCommand(command: string): Promise<CommandResult> {
-    if (this.isTauri) return invoke<CommandResult>("execute_phase1_command", { command });
+  public async sendWorkerRpc<T = Record<string, unknown>>(
+    worker: string,
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<T> {
+    if (this.isTauri) {
+      return invoke<T>("send_worker_rpc", { worker, method, params });
+    }
+    return this.httpJson<T>(`/api/worker/${encodeURIComponent(worker)}/rpc`, {
+      method: "POST",
+      body: JSON.stringify({ method, params }),
+    });
+  }
+
+  public async executeCommand(
+    command: string,
+    confirmed = false,
+    region: CaptureRegion | null = null,
+  ): Promise<CommandResult> {
+    if (this.isTauri) {
+      try {
+        return await invoke<CommandResult>("execute_command", { command, confirmed, region });
+      } catch {
+        return invoke<CommandResult>("execute_phase1_command", { command });
+      }
+    }
     return this.httpJson<CommandResult>("/api/command", {
       method: "POST",
-      body: JSON.stringify({ command }),
+      body: JSON.stringify(region ? { command, confirmed, region } : { command, confirmed }),
+    });
+  }
+
+  public async confirmCommand(
+    command: string,
+    approved: boolean,
+    region: CaptureRegion | null = null,
+  ): Promise<CommandResult> {
+    if (this.isTauri) {
+      if (!approved) {
+        return { action: "cancelled", message: "Aksi dibatalkan.", status: "info", duration_ms: 0 };
+      }
+      return this.executeCommand(command, true, region);
+    }
+    return this.httpJson<CommandResult>("/api/confirm", {
+      method: "POST",
+      body: JSON.stringify(region ? { command, approved, region } : { command, approved }),
+    });
+  }
+
+  public async undoLastAction(actionId?: number): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return invoke<Record<string, unknown>>("undo_last_action", {
+        actionId: actionId ?? null,
+      }).catch(() =>
+        this.sendWorkerRpc("dispatcher", "dispatcher.undo", actionId ? { action_id: actionId } : {}),
+      );
+    }
+    return this.httpJson<Record<string, unknown>>("/api/undo", {
+      method: "POST",
+      body: JSON.stringify(actionId ? { action_id: actionId } : {}),
+    });
+  }
+
+  public async getContextStack(): Promise<ContextItem[]> {
+    if (this.isTauri) {
+      const res = await this.sendWorkerRpc<{ items?: ContextItem[] }>("stt_parser", "context.list", {});
+      return res.items ?? [];
+    }
+    const res = await this.httpJson<{ items?: ContextItem[] } | ContextItem[]>("/api/context");
+    return Array.isArray(res) ? res : (res.items ?? []);
+  }
+
+  public async resolveDisambiguation(choice: number, confirmed = false): Promise<CommandResult> {
+    if (this.isTauri) {
+      return invoke<CommandResult>("resolve_disambiguation", { choice, confirmed }).catch(() =>
+        this.sendWorkerRpc<CommandResult>("dispatcher", "dispatcher.disambiguate", {
+          choice,
+          confirmed,
+        }),
+      );
+    }
+    return this.httpJson<CommandResult>("/api/disambiguate", {
+      method: "POST",
+      body: JSON.stringify({ choice, confirmed }),
+    });
+  }
+
+  public async fillSlot(
+    intent: string,
+    slotName: string,
+    value: string,
+    slots: Record<string, unknown> | null = null,
+    confirmed = false,
+  ): Promise<CommandResult> {
+    if (this.isTauri) {
+      return invoke<CommandResult>("fill_command_slot", {
+        intent,
+        slotName,
+        value,
+        slots,
+        confirmed,
+      }).catch(() =>
+        this.sendWorkerRpc<CommandResult>("dispatcher", "dispatcher.fill_slot", {
+          intent,
+          slot_name: slotName,
+          value,
+          slots,
+          confirmed,
+        }),
+      );
+    }
+    return this.httpJson<CommandResult>("/api/fill_slot", {
+      method: "POST",
+      body: JSON.stringify({
+        intent,
+        slot_name: slotName,
+        value,
+        ...(slots ? { slots } : {}),
+        confirmed,
+      }),
     });
   }
 
@@ -195,6 +357,140 @@ export class JarvisBridge {
   public async getVaultCards(limit = 12): Promise<VaultCard[]> {
     if (this.isTauri) return invoke<VaultCard[]>("get_vault_cards", { limit });
     return this.httpJson<VaultCard[]>(`/api/vault?limit=${limit}`);
+  }
+
+  public async toggleVaultPin(id: number): Promise<{ id: number; pinned: boolean }> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc<{ id: number; pinned: boolean }>("productivity", "vault.toggle_pin", { id });
+    }
+    return this.httpJson<{ id: number; pinned: boolean }>("/api/vault/pin", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    });
+  }
+
+  public async openStickyCard(card: StickyCardData): Promise<Record<string, unknown>> {
+    const cardId = String(card.id);
+    if (this.isTauri) {
+      const label = await invoke<string>("open_sticky_card", {
+        cardId,
+        title: card.title,
+        content: card.content,
+      });
+      return { card_id: cardId, label };
+    }
+    return this.httpJson<Record<string, unknown>>("/api/vault/sticky", {
+      method: "POST",
+      body: JSON.stringify({
+        card_id: cardId,
+        id: typeof card.id === "number" ? card.id : undefined,
+        title: card.title,
+        content: card.content,
+        path: card.path,
+      }),
+    });
+  }
+
+  public async getStickyCard(cardId: string): Promise<StickyCardData | null> {
+    if (this.isTauri) {
+      try {
+        return await invoke<StickyCardData>("get_sticky_card", { cardId });
+      } catch {
+        return null;
+      }
+    }
+    try {
+      const res = await this.httpJson<{
+        card_id?: string;
+        id?: number | string;
+        title?: string;
+        content?: string;
+        path?: string;
+      }>(`/api/sticky/${encodeURIComponent(cardId)}`);
+      return {
+        id: res.card_id ?? res.id ?? cardId,
+        title: res.title ?? `Sticky Holo #${cardId}`,
+        content: res.content ?? res.path ?? "",
+        category: "sticky",
+        path: res.path,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public async listSkills(): Promise<SkillEntry[]> {
+    if (this.isTauri) {
+      const res = await this.sendWorkerRpc<{ skills?: SkillEntry[] }>("dispatcher", "skills.list", {});
+      return res.skills ?? [];
+    }
+    const res = await this.httpJson<{ skills?: SkillEntry[] } | SkillEntry[]>("/api/skills");
+    return Array.isArray(res) ? res : (res.skills ?? []);
+  }
+
+  public async toggleSkill(skillId: string, enabled: boolean): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("dispatcher", "skills.toggle", { skill_id: skillId, enabled });
+    }
+    return this.httpJson<Record<string, unknown>>(
+      `/api/skills/${encodeURIComponent(skillId)}/toggle`,
+      {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      },
+    );
+  }
+
+  public async runSkill(
+    skillId: string,
+    command: string,
+    params: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("dispatcher", "skills.run", {
+        skill_id: skillId,
+        intent: command,
+        params,
+      });
+    }
+    return this.httpJson<Record<string, unknown>>(
+      `/api/skills/${encodeURIComponent(skillId)}/run`,
+      {
+        method: "POST",
+        body: JSON.stringify({ intent: command, params }),
+      },
+    );
+  }
+
+  public async injectSttUtterance(text: string): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("stt_parser", "stt.inject_utterance", { text });
+    }
+    return this.httpJson<Record<string, unknown>>("/api/stt/inject", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    });
+  }
+
+  public async startSttListening(): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("stt_parser", "stt.start_listening", {});
+    }
+    return this.httpJson<Record<string, unknown>>("/api/stt/start", { method: "POST" });
+  }
+
+  public async flushStt(): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("stt_parser", "stt.flush_now", {});
+    }
+    return this.httpJson<Record<string, unknown>>("/api/stt/flush", { method: "POST" });
+  }
+
+  public async cancelStt(): Promise<Record<string, unknown>> {
+    if (this.isTauri) {
+      return this.sendWorkerRpc("stt_parser", "stt.cancel", {});
+    }
+    return this.httpJson<Record<string, unknown>>("/api/stt/cancel", { method: "POST" });
   }
 
   public async hideHud(): Promise<void> {

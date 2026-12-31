@@ -1,5 +1,16 @@
 export type HudState = "standby" | "listening" | "processing" | "confirming" | "stay_idle";
-export type ViewId = "deck" | "trainer" | "workers" | "settings";
+export type ViewId =
+  | "deck"
+  | "knowledge"
+  | "automation"
+  | "devtools"
+  | "trainer"
+  | "workers"
+  | "settings";
+
+export type AutomationSubTab = "focus" | "workspaces" | "rules" | "dag";
+export type DevToolsSubTab = "git" | "logs" | "skills" | "speaker";
+export type RegionCaptureMode = "screenshot" | "ocr" | "qr";
 
 export interface JarvisSettings {
   sensitivity_multiplier: number;
@@ -16,6 +27,14 @@ export interface JarvisSettings {
   tts_muted: boolean;
   mic_muted: boolean;
   sfx_enabled: boolean;
+  // Phase 5–7 settings
+  focus_pomodoro_min?: number;
+  focus_break_min?: number;
+  speaker_verify_enabled?: boolean;
+  triple_clap_enabled?: boolean;
+  triple_clap_command?: string;
+  proactive_rules_enabled?: boolean;
+  clipboard_poll_ms?: number;
 }
 
 export interface WorkerInfo {
@@ -61,6 +80,15 @@ export interface VaultCard {
   size_bytes: number;
   updated_at: string;
   pinned: boolean;
+  snippet?: string;
+}
+
+export interface StickyCardData {
+  id: string | number;
+  title: string;
+  content: string;
+  category: string;
+  path?: string;
 }
 
 export interface PendingConfirm {
@@ -76,6 +104,63 @@ export interface AppToast {
   title: string;
   message: string;
   errorDetail?: string;
+  reminderId?: number;
+  linkedPath?: string;
+  retryCommand?: string;
+}
+
+export interface DisambiguationCandidate {
+  intent: string;
+  label: string;
+  confidence: number;
+  example_command?: string;
+}
+
+export interface SlotFillingState {
+  intent: string;
+  slotName: string;
+  missingSlots: string[];
+  prompt: string;
+  slots: Record<string, unknown>;
+}
+
+export interface ChainedProgressState {
+  current: number;
+  total: number;
+  label: string;
+}
+
+export interface ContextItem {
+  item_type: string;
+  title: string;
+  path?: string;
+  text?: string;
+  created_at?: string;
+}
+
+export interface FocusState {
+  state: string;
+  mode: string;
+  paused: boolean;
+  remaining_s: number;
+  planned_s: number;
+  distractions: number;
+  shield_enabled: boolean;
+}
+
+export interface SkillEntry {
+  skill_id: string;
+  manifest: {
+    id: string;
+    name: string;
+    version: string;
+    description: string;
+    permissions: string[];
+    commands: Array<{ intent: string; phrases?: string[]; description?: string }>;
+  };
+  permissions: string[];
+  enabled: boolean;
+  updated_at: string;
 }
 
 export interface TrainerState {
@@ -98,10 +183,28 @@ export interface JarvisAppState {
   hudState: HudState;
   hudVisible: boolean;
   activeView: ViewId;
+  activeSubTabs: {
+    automation: AutomationSubTab;
+    devtools: DevToolsSubTab;
+  };
   pulseSeq: number;
   statusHeadline: string;
   statusDetail: string;
   lastTranscript: string;
+  interimTranscript: string;
+  finalTranscript: string;
+  sttListening: boolean;
+  chainedProgress: ChainedProgressState | null;
+  disambiguation: {
+    originalText: string;
+    candidates: DisambiguationCandidate[];
+  } | null;
+  slotFilling: SlotFillingState | null;
+  contextStack: ContextItem[];
+  askFileResult: Record<string, unknown> | null;
+  focusState: FocusState | null;
+  stickyCards: StickyCardData[];
+  regionSelectorMode: RegionCaptureMode | null;
   settings: JarvisSettings;
   telemetry: TelemetrySnapshot | null;
   workers: WorkerInfo[];
@@ -135,6 +238,13 @@ export const DEFAULT_SETTINGS: JarvisSettings = {
   tts_muted: false,
   mic_muted: false,
   sfx_enabled: true,
+  focus_pomodoro_min: 25,
+  focus_break_min: 5,
+  speaker_verify_enabled: false,
+  triple_clap_enabled: true,
+  triple_clap_command: "screenshot",
+  proactive_rules_enabled: true,
+  clipboard_poll_ms: 600,
 };
 
 type Listener = (state: JarvisAppState) => void;
@@ -148,10 +258,25 @@ export class JarvisStore {
       hudState: "standby",
       hudVisible: false,
       activeView: "deck",
+      activeSubTabs: {
+        automation: "focus",
+        devtools: "git",
+      },
       pulseSeq: 0,
       statusHeadline: "Siap menerima tepuk 2x",
       statusDetail: "Tekan Ctrl+Alt+Space atau tepuk tangan 2x (prok-prok)",
       lastTranscript: "",
+      interimTranscript: "",
+      finalTranscript: "",
+      sttListening: false,
+      chainedProgress: null,
+      disambiguation: null,
+      slotFilling: null,
+      contextStack: [],
+      askFileResult: null,
+      focusState: null,
+      stickyCards: [],
+      regionSelectorMode: null,
       settings: { ...DEFAULT_SETTINGS },
       telemetry: null,
       workers: [],
@@ -219,6 +344,13 @@ export class JarvisStore {
       hudVisible: true,
       hudState: "listening",
       pulseSeq: this.state.pulseSeq + 1,
+      interimTranscript: "",
+      silenceCountdown: null,
+      pendingConfirm: null,
+      disambiguation: null,
+      slotFilling: null,
+      chainedProgress: null,
+      regionSelectorMode: null,
       statusHeadline: "Re-trigger tepuk 2x",
       statusDetail: "Sesi baru aktif — instruksi sebelumnya dipotong (Q16)",
     };
@@ -230,17 +362,21 @@ export class JarvisStore {
       ...this.state,
       hudState: "processing",
       lastTranscript: text,
+      chainedProgress: null,
       statusHeadline: "Memproses perintah",
       statusDetail: text,
     };
     this.emit();
   }
 
-  public markStayIdle(detail: string): void {
+  public markStayIdle(detail: string, keepChained = false): void {
     this.state = {
       ...this.state,
       hudState: "stay_idle",
       hudVisible: true,
+      sttListening: false,
+      silenceCountdown: null,
+      chainedProgress: keepChained ? this.state.chainedProgress : null,
       statusHeadline: "Tetap siaga di layar",
       statusDetail: detail,
     };
@@ -252,8 +388,13 @@ export class JarvisStore {
       ...this.state,
       hudState: "standby",
       hudVisible: false,
+      sttListening: false,
       pendingConfirm: null,
       silenceCountdown: null,
+      chainedProgress: null,
+      disambiguation: null,
+      slotFilling: null,
+      regionSelectorMode: null,
       statusHeadline: "Disembunyikan ke System Tray",
       statusDetail: "Tepuk 2x atau tekan Ctrl+Alt+Space untuk memanggil ulang",
     };
@@ -262,6 +403,119 @@ export class JarvisStore {
 
   public setView(view: ViewId): void {
     this.state = { ...this.state, activeView: view };
+    this.emit();
+  }
+
+  public setSubTab(
+    domain: "automation" | "devtools",
+    tab: AutomationSubTab | DevToolsSubTab,
+  ): void {
+    this.state = {
+      ...this.state,
+      activeSubTabs: {
+        ...this.state.activeSubTabs,
+        [domain]: tab,
+      },
+    };
+    this.emit();
+  }
+
+  public setVadCountdown(remaining: number | null): void {
+    this.state = {
+      ...this.state,
+      silenceCountdown: remaining,
+      sttListening: remaining !== null ? true : this.state.sttListening,
+    };
+    this.emit();
+  }
+
+  public setSttInterim(text: string): void {
+    this.state = {
+      ...this.state,
+      sttListening: true,
+      hudState: "listening",
+      interimTranscript: text,
+    };
+    this.emit();
+  }
+
+  public setSttFinal(text: string): void {
+    this.state = {
+      ...this.state,
+      sttListening: false,
+      silenceCountdown: null,
+      interimTranscript: "",
+      finalTranscript: text,
+      lastTranscript: text,
+    };
+    this.emit();
+  }
+
+  public setChainedProgress(progress: ChainedProgressState | null): void {
+    this.state = { ...this.state, chainedProgress: progress };
+    this.emit();
+  }
+
+  public setDisambiguation(originalText: string, candidates: DisambiguationCandidate[]): void {
+    this.state = {
+      ...this.state,
+      hudState: "stay_idle",
+      disambiguation: { originalText, candidates: candidates.slice(0, 3) },
+      slotFilling: null,
+      statusHeadline: "Pilih maksud perintah",
+      statusDetail: `Ambiguitas pada "${originalText}" — klik [1]-[3] atau ucapkan nomor.`,
+    };
+    this.emit();
+  }
+
+  public clearDisambiguation(): void {
+    this.state = { ...this.state, disambiguation: null };
+    this.emit();
+  }
+
+  public setSlotFilling(slotState: SlotFillingState | null): void {
+    this.state = {
+      ...this.state,
+      slotFilling: slotState,
+      disambiguation: null,
+      hudState: slotState ? "stay_idle" : this.state.hudState,
+      statusHeadline: slotState ? "Lengkapi detail perintah" : this.state.statusHeadline,
+      statusDetail: slotState ? slotState.prompt : this.state.statusDetail,
+    };
+    this.emit();
+  }
+
+  public updateFocusState(focusState: FocusState | null): void {
+    this.state = { ...this.state, focusState };
+    this.emit();
+  }
+
+  public openRegionSelector(mode: RegionCaptureMode): void {
+    this.state = { ...this.state, regionSelectorMode: mode };
+    this.emit();
+  }
+
+  public closeRegionSelector(): void {
+    this.state = { ...this.state, regionSelectorMode: null };
+    this.emit();
+  }
+
+  public addStickyCard(card: StickyCardData): void {
+    const key = String(card.id);
+    const filtered = this.state.stickyCards.filter((c) => String(c.id) !== key);
+    this.state = {
+      ...this.state,
+      stickyCards: [card, ...filtered].slice(0, 4),
+    };
+    this.emit();
+  }
+
+  public removeStickyCard(id: string | number): void {
+    const key = String(id);
+    this.state = {
+      ...this.state,
+      stickyCards: this.state.stickyCards.filter((c) => String(c.id) !== key),
+    };
     this.emit();
   }
 

@@ -134,7 +134,8 @@ html.is-tauri body {
 
 button,
 input,
-select {
+select,
+textarea {
   font-family: inherit;
   color: inherit;
 }

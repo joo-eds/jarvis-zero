@@ -12,6 +12,7 @@ pub enum ConfigError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct JarvisSettings {
     pub sensitivity_multiplier: f64,
     pub adaptive_noise_floor: bool,
@@ -27,6 +28,13 @@ pub struct JarvisSettings {
     pub tts_muted: bool,
     pub mic_muted: bool,
     pub sfx_enabled: bool,
+    pub focus_pomodoro_min: u32,
+    pub focus_break_min: u32,
+    pub speaker_verify_enabled: bool,
+    pub triple_clap_enabled: bool,
+    pub triple_clap_command: String,
+    pub proactive_rules_enabled: bool,
+    pub clipboard_poll_ms: u32,
 }
 
 impl Default for JarvisSettings {
@@ -46,6 +54,13 @@ impl Default for JarvisSettings {
             tts_muted: false,
             mic_muted: false,
             sfx_enabled: true,
+            focus_pomodoro_min: 25,
+            focus_break_min: 5,
+            speaker_verify_enabled: false,
+            triple_clap_enabled: true,
+            triple_clap_command: "screenshot".to_string(),
+            proactive_rules_enabled: true,
+            clipboard_poll_ms: 600,
         }
     }
 }
@@ -65,6 +80,12 @@ impl JarvisSettings {
         if self.fallback_hotkey.trim().is_empty() {
             self.fallback_hotkey = "Ctrl+Alt+Space".to_string();
         }
+        self.focus_pomodoro_min = self.focus_pomodoro_min.clamp(5, 120);
+        self.focus_break_min = self.focus_break_min.clamp(1, 60);
+        self.clipboard_poll_ms = self.clipboard_poll_ms.clamp(200, 5000);
+        if self.triple_clap_command.trim().is_empty() {
+            self.triple_clap_command = "screenshot".to_string();
+        }
         self
     }
 }
@@ -80,6 +101,7 @@ impl SettingsStore {
         }
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "busy_timeout", 5000i64)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -145,18 +167,25 @@ mod tests {
         let defaults = store.load().expect("load defaults");
         assert_eq!(defaults.fallback_hotkey, "Ctrl+Alt+Space");
         assert_eq!(defaults.stt_model, "base");
+        assert_eq!(defaults.focus_pomodoro_min, 25);
+        assert_eq!(defaults.clipboard_poll_ms, 600);
+        assert!(defaults.triple_clap_enabled);
 
         let mut custom = defaults.clone();
         custom.sensitivity_multiplier = 99.0; // must clamp to 12.0
         custom.cooldown_ms = 50.0; // must clamp to 300.0
         custom.stt_model = "huge".to_string(); // must fall back to "base"
         custom.tts_muted = true;
+        custom.focus_pomodoro_min = 999; // must clamp to 120
+        custom.clipboard_poll_ms = 50; // must clamp to 200
 
         let saved = store.save(&custom).expect("save custom");
         assert_eq!(saved.sensitivity_multiplier, 12.0);
         assert_eq!(saved.cooldown_ms, 300.0);
         assert_eq!(saved.stt_model, "base");
         assert!(saved.tts_muted);
+        assert_eq!(saved.focus_pomodoro_min, 120);
+        assert_eq!(saved.clipboard_poll_ms, 200);
 
         let reloaded = store.load().expect("reload");
         assert_eq!(reloaded, saved);

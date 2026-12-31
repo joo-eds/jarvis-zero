@@ -19,6 +19,7 @@ export class ArcVisualizer {
   private shockwave = 0;
   private phase = 0;
   private params: ArcRenderParams;
+  private visibilityHandler: () => void;
 
   constructor(canvas: HTMLCanvasElement, initial: ArcRenderParams) {
     this.canvas = canvas;
@@ -30,6 +31,14 @@ export class ArcVisualizer {
     this.params = initial;
     this.lastPulseSeq = initial.pulseSeq;
     this.configureDpi();
+    this.visibilityHandler = () => {
+      if (document.visibilityState !== "visible") {
+        this.stop();
+      } else if (this.params.hudState !== "standby") {
+        this.start();
+      }
+    };
+    document.addEventListener("visibilitychange", this.visibilityHandler);
   }
 
   private configureDpi(): void {
@@ -55,12 +64,20 @@ export class ArcVisualizer {
 
   public start(): void {
     if (this.running) return;
+    if (document.visibilityState !== "visible") {
+      this.draw();
+      return;
+    }
     this.running = true;
     const tick = () => {
       if (!this.running) return;
       this.draw();
-      // GPU-light idle check: if tab hidden or deep standby with zero wave, stop animating.
-      if (document.visibilityState !== "visible") {
+      // GPU-light idle check: stop RAF when hidden or settled standby with no shockwave/countdown.
+      const isDeepStandby =
+        this.params.hudState === "standby" &&
+        this.shockwave <= 0.001 &&
+        this.params.silenceCountdown === null;
+      if (document.visibilityState !== "visible" || isDeepStandby) {
         this.stop();
         return;
       }
@@ -77,6 +94,11 @@ export class ArcVisualizer {
     }
   }
 
+  public destroy(): void {
+    this.stop();
+    document.removeEventListener("visibilitychange", this.visibilityHandler);
+  }
+
   private draw(): void {
     const ctx = this.ctx;
     const size = 248;
@@ -87,10 +109,11 @@ export class ArcVisualizer {
 
     const isWarn = this.params.hudState === "confirming";
     const isListening = this.params.hudState === "listening";
-    const accent = isWarn ? "#f59e0b" : isListening ? "#00e5ff" : "#38bdf8";
+    const isProcessing = this.params.hudState === "processing";
+    const accent = isWarn ? "#f59e0b" : isListening || isProcessing ? "#00e5ff" : "#38bdf8";
     const dimAccent = isWarn ? "rgba(245, 158, 11, 0.25)" : "rgba(0, 229, 255, 0.22)";
 
-    this.phase += isListening ? 0.022 : 0.006;
+    this.phase += isListening ? 0.024 : isProcessing ? 0.032 : 0.006;
     if (this.shockwave > 0.001) {
       this.shockwave *= 0.92;
     } else {
@@ -121,9 +144,15 @@ export class ArcVisualizer {
     if (this.params.silenceCountdown !== null && this.params.silenceTimeoutS > 0) {
       const frac = Math.max(0, Math.min(1, this.params.silenceCountdown / this.params.silenceTimeoutS));
       ctx.beginPath();
+      ctx.arc(0, 0, 115, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(245, 158, 11, 0.16)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.beginPath();
       ctx.arc(0, 0, 115, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2);
       ctx.strokeStyle = "#f59e0b";
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.2;
       ctx.stroke();
     }
 

@@ -42,6 +42,7 @@ impl JarvisDb {
         }
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "busy_timeout", 5000i64)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let db = Self { conn };
         db.init_schema()?;
@@ -89,6 +90,7 @@ impl JarvisDb {
                 linked_path TEXT,
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
+            CREATE INDEX IF NOT EXISTS idx_reminders_status_due ON reminders(status, due_at);
 
             -- Clipboard items + FTS5
             CREATE TABLE IF NOT EXISTS clipboard_items (
@@ -111,7 +113,7 @@ impl JarvisDb {
                 VALUES('delete', old.id, old.content_text);
             END;
 
-            -- File dual index + FTS5
+            -- File dual index + FTS5 (including AFTER UPDATE trigger)
             CREATE TABLE IF NOT EXISTS file_index (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL,
@@ -131,6 +133,12 @@ impl JarvisDb {
             CREATE TRIGGER IF NOT EXISTS file_ad AFTER DELETE ON file_index BEGIN
                 INSERT INTO file_fts(file_fts, rowid, title, file_path, category)
                 VALUES('delete', old.id, old.title, old.file_path, old.category);
+            END;
+            CREATE TRIGGER IF NOT EXISTS file_au AFTER UPDATE ON file_index BEGIN
+                INSERT INTO file_fts(file_fts, rowid, title, file_path, category)
+                VALUES('delete', old.id, old.title, old.file_path, old.category);
+                INSERT INTO file_fts(rowid, title, file_path, category)
+                VALUES (new.id, new.title, new.file_path, new.category);
             END;
 
             -- Action log (with optional undo payload)
@@ -173,6 +181,132 @@ impl JarvisDb {
                 executable_path TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'start_menu',
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            -- Phase 5: Knowledge Engine
+            CREATE TABLE IF NOT EXISTS knowledge_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_path TEXT NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                heading TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                tags TEXT NOT NULL DEFAULT '',
+                mtime_ns INTEGER NOT NULL DEFAULT 0,
+                sha256 TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(file_path, chunk_index)
+            );
+            CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_path ON knowledge_chunks(file_path);
+            CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+                heading, content, tags, content='knowledge_chunks', content_rowid='id'
+            );
+            CREATE TRIGGER IF NOT EXISTS knowledge_ai AFTER INSERT ON knowledge_chunks BEGIN
+                INSERT INTO knowledge_fts(rowid, heading, content, tags)
+                VALUES (new.id, new.heading, new.content, new.tags);
+            END;
+            CREATE TRIGGER IF NOT EXISTS knowledge_ad AFTER DELETE ON knowledge_chunks BEGIN
+                INSERT INTO knowledge_fts(knowledge_fts, rowid, heading, content, tags)
+                VALUES('delete', old.id, old.heading, old.content, old.tags);
+            END;
+            CREATE TRIGGER IF NOT EXISTS knowledge_au AFTER UPDATE ON knowledge_chunks BEGIN
+                INSERT INTO knowledge_fts(knowledge_fts, rowid, heading, content, tags)
+                VALUES('delete', old.id, old.heading, old.content, old.tags);
+                INSERT INTO knowledge_fts(rowid, heading, content, tags)
+                VALUES (new.id, new.heading, new.content, new.tags);
+            END;
+
+            CREATE TABLE IF NOT EXISTS knowledge_vectors (
+                chunk_id INTEGER PRIMARY KEY REFERENCES knowledge_chunks(id) ON DELETE CASCADE,
+                dim INTEGER NOT NULL,
+                vector_blob BLOB NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS knowledge_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_path TEXT NOT NULL,
+                target_ref TEXT NOT NULL,
+                link_type TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_knowledge_links_source ON knowledge_links(source_path);
+            CREATE INDEX IF NOT EXISTS idx_knowledge_links_target ON knowledge_links(target_ref);
+
+            -- Phase 6: Automation & Focus Studio
+            CREATE TABLE IF NOT EXISTS automation_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                trigger_type TEXT NOT NULL,
+                trigger_config_json TEXT NOT NULL,
+                action_json TEXT NOT NULL,
+                cooldown_s INTEGER NOT NULL DEFAULT 60,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_fired_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS focus_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                mode TEXT NOT NULL,
+                planned_min INTEGER NOT NULL,
+                actual_s INTEGER NOT NULL DEFAULT 0,
+                distractions INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                status TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS workspace_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                apps_json TEXT NOT NULL,
+                urls_json TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS workflows (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                trigger_phrase TEXT NOT NULL DEFAULT '',
+                nodes_json TEXT NOT NULL,
+                edges_json TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS workflow_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workflow_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                trace_json TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf ON workflow_runs(workflow_id, id DESC);
+
+            -- Phase 7: Speaker ID, Skills SDK, Persistent Context
+            CREATE TABLE IF NOT EXISTS speaker_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                speaker_id TEXT NOT NULL UNIQUE,
+                centroid_json TEXT NOT NULL,
+                threshold REAL NOT NULL,
+                samples_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS skill_registry (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                skill_id TEXT NOT NULL UNIQUE,
+                manifest_json TEXT NOT NULL,
+                permissions_json TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS context_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
             ",
         )?;
@@ -319,9 +453,11 @@ mod tests {
 
         db.upsert_file_entry("Blueprint", "Vault/docs/blueprint.md", "doc", 14200)
             .expect("upsert file");
+        db.upsert_file_entry("RenamedBlueprint", "Vault/docs/blueprint.md", "doc", 15000)
+            .expect("update file via conflict");
         let cards = db.list_vault_cards(10).expect("list cards");
         assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].title, "Blueprint");
+        assert_eq!(cards[0].title, "RenamedBlueprint");
 
         let _ = std::fs::remove_file(&db_path);
     }

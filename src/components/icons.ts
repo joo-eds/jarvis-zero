@@ -1,4 +1,4 @@
-/** Crisp 1.5px stroke inline SVG icon library (zero raw emojis per anti-slop-design). */
+/** Crisp 1.65px stroke inline SVG icon library (zero raw emojis per anti-slop-design). */
 
 export type IconName =
   | "arc"
@@ -18,10 +18,25 @@ export type IconName =
   | "terminal"
   | "shield"
   | "play"
+  | "pause"
+  | "stop"
   | "layers"
   | "send"
   | "volume"
-  | "bell";
+  | "bell"
+  | "brain"
+  | "zap"
+  | "code"
+  | "clock"
+  | "undo"
+  | "crop"
+  | "search"
+  | "trash"
+  | "git"
+  | "database"
+  | "link"
+  | "eye"
+  | "external";
 
 const PATHS: Record<IconName, string> = {
   arc: '<circle cx="12" cy="12" r="9" opacity="0.55"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
@@ -43,10 +58,25 @@ const PATHS: Record<IconName, string> = {
   terminal: '<path d="M4 6l6 6-6 6M12 18h8"/>',
   shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/>',
   play: '<polygon points="6,4 20,12 6,20"/>',
+  pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
+  stop: '<rect x="5" y="5" width="14" height="14"/>',
   layers: '<polygon points="12,3 2,8 12,13 22,8"/><path d="M2 13l10 5 10-5M2 17l10 5 10-5"/>',
   send: '<path d="M22 2L11 13"/><polygon points="22,2 15,22 11,13 2,9"/>',
   volume: '<polygon points="11,5 6,9 2,9 2,15 6,15 11,19"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>',
+  brain: '<path d="M9.5 4a3.5 3.5 0 0 0-3.5 3.5c0 .4.1.8.2 1.2A3.5 3.5 0 0 0 4 12a3.5 3.5 0 0 0 2.5 3.4A3.5 3.5 0 0 0 12 19V5.5A2.5 2.5 0 0 0 9.5 4z"/><path d="M14.5 4A3.5 3.5 0 0 1 18 7.5c0 .4-.1.8-.2 1.2A3.5 3.5 0 0 1 20 12a3.5 3.5 0 0 1-2.5 3.4A3.5 3.5 0 0 1 12 19V5.5A2.5 2.5 0 0 1 14.5 4z"/>',
+  zap: '<polygon points="13,2 4,14 11,14 10,22 20,10 13,10"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>',
+  trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6M9 6V4h6v2"/>',
+  git: '<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6M18 9a6 6 0 0 1-6 6H9"/>',
+  database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
 };
 
 export function icon(name: IconName, className = ""): string {

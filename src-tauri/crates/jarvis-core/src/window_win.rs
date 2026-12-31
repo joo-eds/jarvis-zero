@@ -140,7 +140,7 @@ pub fn set_windows_autostart(_enabled: bool, _exe_path: &str) -> Result<(), Stri
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "windows")))]
 mod tests {
     use super::*;
 

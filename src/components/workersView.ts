@@ -2,19 +2,34 @@ import type { JarvisAppState } from "../state/store";
 import { esc } from "../utils/html";
 import { icon } from "./icons";
 
-export function renderWorkersView(state: JarvisAppState): string {
+export function renderWorkersView(state: JarvisAppState, logQuery = ""): string {
+  const q = logQuery.trim().toLowerCase();
+  const filteredActions = q
+    ? state.actions.filter(
+        (a) =>
+          a.command_text.toLowerCase().includes(q) ||
+          a.status.toLowerCase().includes(q) ||
+          (a.error_message ?? "").toLowerCase().includes(q),
+      )
+    : state.actions;
   const errors = state.actions.filter((a) => a.status === "error" || a.error_message);
 
   return `
     <div class="view-header">
       <div>
-        <h1 class="view-title">Modular Workers &amp; Diagnostik</h1>
-        <p class="view-subtitle">Isolasi proses per domain skill: crash satu worker tidak menjatuhkan HUD atau daemon inti Rust.</p>
+        <h1 class="view-title">Modular Workers &amp; Log Aksi</h1>
+        <p class="view-subtitle">Isolasi proses per domain skill (8 worker + dispatcher): crash satu worker tidak menjatuhkan HUD atau daemon Rust.</p>
       </div>
-      <button id="btn-refresh-workers" class="btn btn-sm" type="button">
-        ${icon("refresh")}
-        <span>Refresh Status</span>
-      </button>
+      <div class="toast-actions">
+        <button id="btn-workers-diag" class="btn btn-sm" type="button">
+          ${icon("activity")}
+          <span>Self-Diagnostics</span>
+        </button>
+        <button id="btn-refresh-workers" class="btn btn-primary btn-sm" type="button">
+          ${icon("refresh")}
+          <span>Refresh</span>
+        </button>
+      </div>
     </div>
 
     <div class="table-wrap">
@@ -48,7 +63,9 @@ export function renderWorkersView(state: JarvisAppState): string {
                     ? "Terjadwal"
                     : w.state === "crashed"
                       ? "Crash"
-                      : w.state;
+                      : w.state === "stopped"
+                        ? "Standby"
+                        : w.state;
               return `
                 <tr>
                   <td>
@@ -78,6 +95,63 @@ export function renderWorkersView(state: JarvisAppState): string {
     </div>
 
     <div class="section-header">
+      <h2 class="section-title">Riwayat Action Log &amp; Undo</h2>
+      <div class="toast-actions">
+        <label for="worker-log-search" class="sr-only">Cari action log</label>
+        <input id="worker-log-search" class="field-input" style="height:30px;width:210px" type="search" placeholder="Cari log perintah..." value="${esc(logQuery)}" />
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="hud-table">
+        <thead>
+          <tr>
+            <th>Perintah</th>
+            <th>Status</th>
+            <th>Durasi</th>
+            <th>Waktu</th>
+            <th>Undo</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            filteredActions.length === 0
+              ? `<tr><td colspan="5" class="section-meta">Tidak ada log perintah yang cocok.</td></tr>`
+              : filteredActions
+                  .slice(0, 15)
+                  .map((a) => {
+                    let canUndo = false;
+                    if (a.undo_state) {
+                      try {
+                        const parsed = JSON.parse(a.undo_state) as { undone?: boolean };
+                        canUndo = !parsed.undone;
+                      } catch {
+                        canUndo = false;
+                      }
+                    }
+                    return `
+                      <tr>
+                        <td>${esc(a.command_text)}</td>
+                        <td><span class="status-dot ${a.status === "ok" ? "ok" : a.status === "error" ? "err" : "warn"}"></span> ${esc(a.status)}</td>
+                        <td class="tabular">${a.duration_ms} ms</td>
+                        <td class="tabular section-meta">${esc(a.created_at)}</td>
+                        <td>
+                          ${
+                            canUndo
+                              ? `<button class="btn btn-sm" type="button" data-action="undo-entry" data-action-id="${a.id}">${icon("undo")}<span>Undo</span></button>`
+                              : `<span class="section-meta">—</span>`
+                          }
+                        </td>
+                      </tr>
+                    `;
+                  })
+                  .join("")
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <div class="section-header">
       <h2 class="section-title">Panel Error &amp; Self-Diagnostics</h2>
       <span class="section-meta tabular">${errors.length} insiden</span>
     </div>
@@ -86,6 +160,7 @@ export function renderWorkersView(state: JarvisAppState): string {
       errors.length === 0
         ? `<div class="panel-surface"><span class="section-meta">Semua subsistem berjalan tanpa error tercatat.</span></div>`
         : errors
+            .slice(0, 6)
             .map(
               (err) => `
               <div class="diag-card">

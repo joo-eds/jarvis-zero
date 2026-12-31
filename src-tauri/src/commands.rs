@@ -1,12 +1,16 @@
 use jarvis_core::{
-    capture_foreground_hwnd, get_cursor_monitor_work_area, set_windows_autostart, ActionLogEntry,
-    JarvisDb, JarvisPaths, JarvisSettings, SettingsStore, TelemetryCollector, TelemetrySnapshot,
-    VaultCard, WorkerInfo, WorkerSupervisor,
+    capture_foreground_hwnd, get_cursor_monitor_work_area, restore_foreground_hwnd,
+    set_windows_autostart, ActionLogEntry, JarvisDb, JarvisPaths, JarvisSettings, SettingsStore,
+    TelemetryCollector, TelemetrySnapshot, VaultCard, WorkerInfo, WorkerSupervisor,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 pub struct AppState {
     pub paths: JarvisPaths,
@@ -16,6 +20,7 @@ pub struct AppState {
     pub telemetry: Mutex<TelemetryCollector>,
     pub prev_hwnd: Mutex<isize>,
     pub current_tray_state: Mutex<String>,
+    pub sticky_cards: Mutex<HashMap<String, Value>>,
 }
 
 pub fn update_tray_icon_state(app: &AppHandle, state: &str) {
@@ -109,6 +114,21 @@ pub fn update_settings(
         json!({"muted": saved.mic_muted}),
         Duration::from_secs(2),
     );
+    let _ = state.supervisor.send_request(
+        "audio_wake",
+        "gesture.configure",
+        json!({
+            "triple_clap_enabled": saved.triple_clap_enabled,
+            "triple_clap_command": saved.triple_clap_command,
+        }),
+        Duration::from_secs(2),
+    );
+    let _ = state.supervisor.send_request(
+        "stt_parser",
+        "tts.set_muted",
+        json!({"muted": saved.tts_muted}),
+        Duration::from_secs(2),
+    );
 
     if let Ok(exe) = std::env::current_exe() {
         let _ = set_windows_autostart(saved.autostart_windows, &exe.to_string_lossy());
@@ -190,6 +210,24 @@ pub fn send_audio_rpc(
 }
 
 #[tauri::command]
+pub fn send_worker_rpc(
+    state: State<'_, AppState>,
+    worker: String,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    state
+        .supervisor
+        .send_request(
+            &worker,
+            &method,
+            params.unwrap_or_else(|| json!({})),
+            Duration::from_secs(12),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn show_hud(app: AppHandle, state: State<'_, AppState>) {
     summon_hud(&app, &state, "manual");
 }
@@ -238,72 +276,225 @@ pub fn toggle_mic_mute(app: AppHandle, state: State<'_, AppState>) -> Result<boo
 }
 
 #[tauri::command]
+pub fn execute_command(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    command: String,
+    confirmed: Option<bool>,
+    region: Option<Value>,
+) -> Result<Value, String> {
+    let prev_hwnd = *state.prev_hwnd.lock().unwrap();
+    let lower = command.trim().to_lowercase();
+
+    let is_screenshot = lower.contains("screenshot")
+        || lower == "ss"
+        || lower.starts_with("ss ")
+        || lower.contains("tangkap layar")
+        || lower.contains("capture screen")
+        || lower.contains("capture full screen")
+        || lower.contains("jepret layar");
+
+    let main_win = app.get_webview_window("main");
+    if is_screenshot {
+        if let Some(ref win) = main_win {
+            let _ = win.hide();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
+    if confirmed == Some(true)
+        && (lower.contains("ketik") || lower.contains("autotype") || lower.contains("auto type"))
+        && prev_hwnd != 0
+    {
+        let _ = restore_foreground_hwnd(prev_hwnd);
+    }
+
+    let res = state.supervisor.send_request(
+        "dispatcher",
+        "dispatcher.execute",
+        json!({
+            "command": command,
+            "prev_hwnd": prev_hwnd,
+            "confirmed": confirmed.unwrap_or(false),
+            "region": region,
+            "skip_screenshot_delay": true,
+        }),
+        Duration::from_secs(15),
+    );
+
+    if is_screenshot {
+        if let Some(ref win) = main_win {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    }
+
+    let payload = res.map_err(|e| e.to_string())?;
+    if payload["action"] == "hide" {
+        if let Some(win) = main_win {
+            hide_hud(app.clone(), win, state);
+        }
+    }
+    Ok(payload)
+}
+
+#[tauri::command]
 pub fn execute_phase1_command(
     app: AppHandle,
     state: State<'_, AppState>,
     command: String,
 ) -> Result<Value, String> {
-    let t0 = Instant::now();
-    let lower = command.trim().to_lowercase();
-    let (action, message, status) = match lower.as_str() {
-        "tutup" | "tidur" | "selesai" | "diam" => {
-            if let Some(win) = app.get_webview_window("main") {
-                hide_hud(app.clone(), win, state.clone());
-            }
-            ("hide", "HUD disembunyikan ke System Tray.", "ok")
-        }
-        "training" | "latih tepuk" | "clap wizard" => {
-            ("navigate:trainer", "Membuka Clap Training Wizard.", "ok")
-        }
-        "settings" | "pengaturan" => ("navigate:settings", "Membuka GUI Settings.", "ok"),
-        "workers" | "status" => ("navigate:workers", "Membuka Workers & Diagnostik.", "ok"),
-        "test clap" | "simulasi tepuk" => {
-            let _ = state.supervisor.send_request(
-                "audio_wake",
-                "trainer.cancel",
-                json!({}),
-                Duration::from_secs(2),
-            );
-            let res = state
-                .supervisor
-                .send_request(
-                    "audio_wake",
-                    "audio.inject_test_double_clap",
-                    json!({"interval_ms": 280}),
-                    Duration::from_secs(5),
-                )
-                .map_err(|e| e.to_string())?;
-            let msg = if res["triggered"] == true {
-                "Simulasi tepuk 2x diterima DSP/MFCC!"
-            } else {
-                "Simulasi tepuk 2x ditolak (cek threshold/cooldown)."
-            };
-            ("test_clap", msg, "ok")
-        }
-        _ => (
-            "unrecognized_p1",
-            "Parser suara penuh (3-lapis + Whisper) masuk Fase 2. Coba: training, settings, workers, test clap, tutup.",
-            "info",
-        ),
-    };
-    let ms = t0.elapsed().as_millis() as i64;
-    let _ = state
-        .db
-        .lock()
-        .unwrap()
-        .log_action(&command, status, ms, None, None);
-
-    Ok(json!({
-        "action": action,
-        "message": message,
-        "status": status,
-        "duration_ms": ms,
-        "prev_hwnd": *state.prev_hwnd.lock().unwrap(),
-    }))
+    execute_command(app, state, command, None, None)
 }
 
 #[tauri::command]
-pub fn get_action_log(state: State<'_, AppState>, limit: Option<usize>) -> Result<Vec<ActionLogEntry>, String> {
+pub fn undo_last_action(
+    state: State<'_, AppState>,
+    action_id: Option<i64>,
+) -> Result<Value, String> {
+    state
+        .supervisor
+        .send_request(
+            "dispatcher",
+            "dispatcher.undo",
+            json!({"action_id": action_id}),
+            Duration::from_secs(10),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn resolve_disambiguation(
+    state: State<'_, AppState>,
+    choice: Value,
+    confirmed: Option<bool>,
+) -> Result<Value, String> {
+    let prev_hwnd = *state.prev_hwnd.lock().unwrap();
+    state
+        .supervisor
+        .send_request(
+            "dispatcher",
+            "dispatcher.disambiguate",
+            json!({
+                "choice": choice,
+                "prev_hwnd": prev_hwnd,
+                "confirmed": confirmed.unwrap_or(false),
+            }),
+            Duration::from_secs(15),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn fill_command_slot(
+    state: State<'_, AppState>,
+    intent: String,
+    slot_name: String,
+    value: String,
+    slots: Option<Value>,
+    confirmed: Option<bool>,
+) -> Result<Value, String> {
+    let prev_hwnd = *state.prev_hwnd.lock().unwrap();
+    state
+        .supervisor
+        .send_request(
+            "dispatcher",
+            "dispatcher.fill_slot",
+            json!({
+                "intent": intent,
+                "slot_name": slot_name,
+                "value": value,
+                "slots": slots,
+                "prev_hwnd": prev_hwnd,
+                "confirmed": confirmed.unwrap_or(false),
+            }),
+            Duration::from_secs(15),
+        )
+        .map_err(|e| e.to_string())
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn open_sticky_card(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    card_id: String,
+    title: String,
+    content: String,
+) -> Result<String, String> {
+    let sanitized: String = card_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let safe_id = if sanitized.is_empty() {
+        "holo".to_string()
+    } else {
+        sanitized
+    };
+    let label = format!("sticky-{safe_id}");
+    let card_payload = json!({
+        "card_id": safe_id,
+        "title": title,
+        "content": content,
+    });
+    state
+        .sticky_cards
+        .lock()
+        .unwrap()
+        .insert(safe_id.clone(), card_payload.clone());
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        let _ = existing.emit("jarvis://sticky_update", card_payload);
+        return Ok(label);
+    }
+
+    let url_path = format!(
+        "index.html?sticky={safe_id}&title={}&content={}",
+        percent_encode(&title),
+        percent_encode(&content),
+    );
+    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url_path.into()))
+        .title(&title)
+        .inner_size(360.0, 260.0)
+        .min_inner_size(240.0, 160.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let _ = app.emit("jarvis://sticky_update", card_payload);
+
+    Ok(label)
+}
+
+#[tauri::command]
+pub fn get_sticky_card(state: State<'_, AppState>, card_id: String) -> Option<Value> {
+    state.sticky_cards.lock().unwrap().get(&card_id).cloned()
+}
+
+#[tauri::command]
+pub fn get_action_log(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<ActionLogEntry>, String> {
     state
         .db
         .lock()
@@ -313,7 +504,10 @@ pub fn get_action_log(state: State<'_, AppState>, limit: Option<usize>) -> Resul
 }
 
 #[tauri::command]
-pub fn get_vault_cards(state: State<'_, AppState>, limit: Option<usize>) -> Result<Vec<VaultCard>, String> {
+pub fn get_vault_cards(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<VaultCard>, String> {
     let cards = state
         .db
         .lock()

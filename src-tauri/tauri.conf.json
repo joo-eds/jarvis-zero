@@ -40,6 +40,21 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "../workers/__init__.py": "workers/__init__.py",
+      "../workers/requirements-windows.txt": "workers/requirements-windows.txt",
+      "../workers/audio_wake/*.py": "workers/audio_wake/",
+      "../workers/automation/*.py": "workers/automation/",
+      "../workers/common/*.py": "workers/common/",
+      "../workers/devtools/*.py": "workers/devtools/",
+      "../workers/knowledge/*.py": "workers/knowledge/",
+      "../workers/productivity/*.py": "workers/productivity/",
+      "../workers/stt_parser/*.py": "workers/stt_parser/",
+      "../workers/stt_parser/*.json": "workers/stt_parser/",
+      "../workers/vision/*.py": "workers/vision/",
+      "../workers/web_oauth/*.py": "workers/web_oauth/",
+      "../skills/**/*": "skills/"
+    }
   }
 }

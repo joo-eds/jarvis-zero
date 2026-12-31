@@ -2,8 +2,22 @@ import type { JarvisAppState } from "../state/store";
 import { esc } from "../utils/html";
 import { icon } from "./icons";
 
-export function renderSettingsView(state: JarvisAppState): string {
+export interface OAuthProviderStatus {
+  provider: string;
+  connected?: boolean;
+  expires_at?: string | null;
+}
+
+export function renderSettingsView(
+  state: JarvisAppState,
+  oauthProviders: OAuthProviderStatus[] = [],
+): string {
   const s = state.settings;
+  const focusMin = s.focus_pomodoro_min ?? 25;
+  const breakMin = s.focus_break_min ?? 5;
+  const clipboardPollMs = s.clipboard_poll_ms ?? 600;
+  const tripleCmd = s.triple_clap_command ?? "screenshot";
+
   return `
     <div class="view-header">
       <div>
@@ -68,6 +82,26 @@ export function renderSettingsView(state: JarvisAppState): string {
             <option value="ironman-holo" selected>Iron Man Holo (Obsidian Cyan)</option>
           </select>
         </div>
+
+        <div class="field-row">
+          <label class="field-label" for="set-focus-min"><span>Durasi Pomodoro Fokus (menit)</span></label>
+          <input id="set-focus-min" class="field-input tabular" name="focus_pomodoro_min" type="number" min="5" max="90" step="5" value="${focusMin}" />
+        </div>
+
+        <div class="field-row">
+          <label class="field-label" for="set-break-min"><span>Durasi Istirahat Fokus (menit)</span></label>
+          <input id="set-break-min" class="field-input tabular" name="focus_break_min" type="number" min="1" max="30" step="1" value="${breakMin}" />
+        </div>
+
+        <div class="field-row">
+          <label class="field-label" for="set-triple-cmd"><span>Aksi Gestur Triple-Clap</span></label>
+          <input id="set-triple-cmd" class="field-input tabular" name="triple_clap_command" type="text" value="${esc(tripleCmd)}" />
+        </div>
+
+        <div class="field-row">
+          <label class="field-label" for="set-clip-poll"><span>Interval Poll Clipboard (ms)</span></label>
+          <input id="set-clip-poll" class="field-input tabular" name="clipboard_poll_ms" type="number" min="250" max="5000" step="50" value="${clipboardPollMs}" />
+        </div>
       </div>
 
       <div class="settings-grid">
@@ -95,6 +129,18 @@ export function renderSettingsView(state: JarvisAppState): string {
           <span>Mute Deteksi Tepukan / Mikrofon</span>
           <input id="set-mic-muted" name="mic_muted" type="checkbox" ${s.mic_muted ? "checked" : ""} />
         </label>
+        <label class="toggle-row" for="set-speaker-verify">
+          <span>Verifikasi Sidik Suara Speaker ID (Fase 7)</span>
+          <input id="set-speaker-verify" name="speaker_verify_enabled" type="checkbox" ${s.speaker_verify_enabled ? "checked" : ""} />
+        </label>
+        <label class="toggle-row" for="set-triple-clap">
+          <span>Aktifkan Gestur Triple-Clap (Fase 7)</span>
+          <input id="set-triple-clap" name="triple_clap_enabled" type="checkbox" ${s.triple_clap_enabled !== false ? "checked" : ""} />
+        </label>
+        <label class="toggle-row" for="set-proactive-rules">
+          <span>Aturan Otomasi Proaktif (Fase 6)</span>
+          <input id="set-proactive-rules" name="proactive_rules_enabled" type="checkbox" ${s.proactive_rules_enabled !== false ? "checked" : ""} />
+        </label>
       </div>
 
       <div class="toast-actions" style="justify-content:flex-end">
@@ -104,5 +150,31 @@ export function renderSettingsView(state: JarvisAppState): string {
         </button>
       </div>
     </form>
+
+    <section class="panel-surface">
+      <div class="section-header">
+        <h2 class="section-title">Status Koneksi OAuth2 Lokal (DPAPI Vault)</h2>
+        <button id="btn-refresh-oauth" class="btn btn-sm" type="button">${icon("refresh")}<span>Cek Status</span></button>
+      </div>
+      ${
+        oauthProviders.length === 0
+          ? `<div class="section-meta">Belum ada token OAuth2 tersimpan di <code>oauth.vault</code> (Google Calendar, Google Docs, Spotify bersifat opsional).</div>`
+          : `<div class="item-list">
+              ${oauthProviders
+                .map(
+                  (p) => `
+                  <div class="item-row">
+                    <div class="item-row-main">
+                      <span class="item-row-title">${esc(p.provider)}</span>
+                      <span class="item-row-sub tabular">${p.expires_at ? `Kadaluarsa: ${esc(p.expires_at)}` : "Token lokal terenkripsi"}</span>
+                    </div>
+                    <span class="metric-cell"><span class="status-dot ${p.connected !== false ? "ok" : "warn"}"></span><strong>${p.connected !== false ? "Terhubung" : "Perlu Reconnect"}</strong></span>
+                  </div>
+                `,
+                )
+                .join("")}
+            </div>`
+      }
+    </section>
   `;
 }

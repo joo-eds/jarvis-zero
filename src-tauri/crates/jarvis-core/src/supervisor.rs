@@ -79,7 +79,12 @@ pub struct WorkerSupervisor {
 impl WorkerSupervisor {
     pub fn new(on_notification: NotificationCallback) -> Self {
         let mut map = HashMap::new();
-        let planned = [
+        let initial_slots = [
+            (
+                "audio_wake",
+                "Fase 1",
+                "Hybrid DSP + MFCC double-clap wake worker, speaker ID & gestures",
+            ),
             (
                 "stt_parser",
                 "Fase 2",
@@ -88,20 +93,40 @@ impl WorkerSupervisor {
             (
                 "productivity",
                 "Fase 3",
-                "Notes Markdown, reminders, clipboard, Vault & python-docx",
+                "Notes Markdown, reminders, clipboard, Vault, DOCX, analytics & Win controls",
             ),
             (
                 "vision",
                 "Fase 3",
-                "Windows.Media.Ocr screen reader & zxing-cpp QR scanner",
+                "Windows.Media.Ocr screen reader & QR/barcode scanner",
             ),
             (
                 "web_oauth",
                 "Fase 4",
-                "Web monitor, fetch, Google Calendar/Docs & Spotify OAuth2",
+                "Web monitor, fetch, Google Calendar/Docs, Spotify OAuth2 & YouTube",
+            ),
+            (
+                "knowledge",
+                "Fase 5",
+                "Second Brain hybrid BM25+SVD RAG, extractive QA & knowledge graph",
+            ),
+            (
+                "automation",
+                "Fase 6",
+                "Proactive triggers, Focus Shield Pomodoro, workspaces & DAG workflows",
+            ),
+            (
+                "devtools",
+                "Fase 7",
+                "Git status/log/diff, listening ports, processes & safe script runner",
+            ),
+            (
+                "dispatcher",
+                "Fase 2-7",
+                "Central command dispatcher, macro expander, safety gates & Undo executor",
             ),
         ];
-        for (name, phase, desc) in planned {
+        for (name, phase, desc) in initial_slots {
             map.insert(
                 name.to_string(),
                 ManagedSlot {
@@ -276,6 +301,11 @@ impl WorkerSupervisor {
         }
         if headless {
             cmd.env("JARVIS_AUDIO_HEADLESS", "1");
+            cmd.env("JARVIS_PRODUCTIVITY_HEADLESS", "1");
+            cmd.env("JARVIS_VISION_HEADLESS", "1");
+            cmd.env("JARVIS_DISPATCHER_HEADLESS", "1");
+            cmd.env("JARVIS_CLIPBOARD_DISABLED", "1");
+            cmd.env("JARVIS_WEB_MONITOR_POLL", "0");
         }
 
         #[cfg(target_os = "windows")]
@@ -500,6 +530,7 @@ mod tests {
         });
 
         let sup = WorkerSupervisor::new(cb);
+        assert_eq!(sup.list_workers().len(), 9);
         let pid1 = sup
             .register_and_start_python_worker(
                 "audio_wake",

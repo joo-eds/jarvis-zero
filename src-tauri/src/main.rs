@@ -3,15 +3,17 @@
 mod commands;
 
 use commands::{
-    execute_phase1_command, get_action_log, get_paths_info, get_settings, get_telemetry,
-    get_vault_cards, get_workers, hide_hud, restart_worker, send_audio_rpc, show_hud, summon_hud,
-    toggle_mic_mute, update_settings, AppState,
+    execute_command, execute_phase1_command, fill_command_slot, get_action_log, get_paths_info,
+    get_settings, get_sticky_card, get_telemetry, get_vault_cards, get_workers, hide_hud,
+    open_sticky_card, resolve_disambiguation, restart_worker, send_audio_rpc, send_worker_rpc,
+    show_hud, summon_hud, toggle_mic_mute, undo_last_action, update_settings, AppState,
 };
 use jarvis_core::{
     JarvisDb, JarvisPaths, NotificationCallback, SettingsStore, TelemetryCollector,
     WorkerSupervisor,
 };
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
@@ -21,25 +23,63 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 fn find_repo_root_and_python() -> (PathBuf, PathBuf) {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let candidate = if cwd.join("workers").is_dir() {
-        cwd
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
+    let mut root_candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(env_root) = std::env::var("JARVIS_REPO_ROOT") {
+        let trimmed = env_root.trim();
+        if !trimmed.is_empty() {
+            root_candidates.push(PathBuf::from(trimmed));
+        }
+    }
+    root_candidates.push(cwd.clone());
+    if let Some(ref dir) = exe_dir {
+        root_candidates.push(dir.clone());
+        root_candidates.push(dir.join("resources"));
+        root_candidates.push(dir.join("_up_"));
+    }
+
+    let candidate = root_candidates
+        .into_iter()
+        .find(|p| p.join("workers").is_dir())
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap_or(&cwd)
+                .to_path_buf()
+        });
+
+    let python_bin = if let Ok(env_py) = std::env::var("JARVIS_PYTHON") {
+        let trimmed = env_py.trim();
+        if !trimmed.is_empty() {
+            PathBuf::from(trimmed)
+        } else if cfg!(target_os = "windows") {
+            PathBuf::from("python")
+        } else {
+            PathBuf::from("python3")
+        }
     } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap_or(&cwd)
-            .to_path_buf()
-    };
-    let venv_py = if cfg!(target_os = "windows") {
-        candidate.join(".venv").join("Scripts").join("python.exe")
-    } else {
-        candidate.join(".venv").join("bin").join("python3")
-    };
-    let python_bin = if venv_py.exists() {
-        venv_py
-    } else if cfg!(target_os = "windows") {
-        PathBuf::from("python")
-    } else {
-        PathBuf::from("python3")
+        let candidate_venv = if cfg!(target_os = "windows") {
+            candidate.join(".venv").join("Scripts").join("python.exe")
+        } else {
+            candidate.join(".venv").join("bin").join("python3")
+        };
+        let cwd_venv = if cfg!(target_os = "windows") {
+            cwd.join(".venv").join("Scripts").join("python.exe")
+        } else {
+            cwd.join(".venv").join("bin").join("python3")
+        };
+        if candidate_venv.exists() {
+            candidate_venv
+        } else if cwd_venv.exists() {
+            cwd_venv
+        } else if cfg!(target_os = "windows") {
+            PathBuf::from("python")
+        } else {
+            PathBuf::from("python3")
+        }
     };
     (candidate, python_bin)
 }
@@ -82,17 +122,76 @@ fn main() {
 
     let supervisor = Arc::new(WorkerSupervisor::new(notify_cb));
     let (repo_root, python_bin) = find_repo_root_and_python();
-    if let Err(err) = supervisor.register_and_start_python_worker(
-        "audio_wake",
-        "Fase 1",
-        "Hybrid DSP + MFCC double-clap wake worker & 3-step trainer",
-        python_bin,
-        "workers.audio_wake.worker",
-        repo_root,
-        Some(paths.root.clone()),
-        false,
-    ) {
-        tracing::error!("Could not launch audio_wake worker: {err}");
+    let workers_to_start = [
+        (
+            "audio_wake",
+            "Fase 1",
+            "Hybrid DSP + MFCC double-clap wake worker, speaker ID & gestures",
+            "workers.audio_wake.worker",
+        ),
+        (
+            "stt_parser",
+            "Fase 2",
+            "Faster-Whisper INT8, Silero VAD 2s, parser 3-lapis & context stack",
+            "workers.stt_parser.worker",
+        ),
+        (
+            "productivity",
+            "Fase 3",
+            "Notes Markdown, reminders, clipboard, Vault, DOCX, analytics & Win controls",
+            "workers.productivity.worker",
+        ),
+        (
+            "vision",
+            "Fase 3",
+            "Windows.Media.Ocr screen reader & QR/barcode scanner",
+            "workers.vision.worker",
+        ),
+        (
+            "web_oauth",
+            "Fase 4",
+            "Web monitor, fetch, Google Calendar/Docs, Spotify OAuth2 & YouTube",
+            "workers.web_oauth.worker",
+        ),
+        (
+            "knowledge",
+            "Fase 5",
+            "Second Brain hybrid BM25+SVD RAG, extractive QA & knowledge graph",
+            "workers.knowledge.worker",
+        ),
+        (
+            "automation",
+            "Fase 6",
+            "Proactive triggers, Focus Shield Pomodoro, workspaces & DAG workflows",
+            "workers.automation.worker",
+        ),
+        (
+            "devtools",
+            "Fase 7",
+            "Git status/log/diff, listening ports, processes & safe script runner",
+            "workers.devtools.worker",
+        ),
+        (
+            "dispatcher",
+            "Fase 2-7",
+            "Central command dispatcher, macro expander, safety gates & Undo executor",
+            "workers.common.dispatcher_worker",
+        ),
+    ];
+
+    for (name, phase, desc, module_name) in workers_to_start {
+        if let Err(err) = supervisor.register_and_start_python_worker(
+            name,
+            phase,
+            desc,
+            python_bin.clone(),
+            module_name,
+            repo_root.clone(),
+            Some(paths.root.clone()),
+            false,
+        ) {
+            tracing::error!("Could not launch {name} worker: {err}");
+        }
     }
 
     let app_state = AppState {
@@ -107,6 +206,7 @@ fn main() {
         } else {
             "standby".to_string()
         }),
+        sticky_cards: Mutex::new(HashMap::new()),
     };
 
     tauri::Builder::default()
@@ -198,10 +298,17 @@ fn main() {
             get_workers,
             restart_worker,
             send_audio_rpc,
+            send_worker_rpc,
             show_hud,
             hide_hud,
             toggle_mic_mute,
+            execute_command,
             execute_phase1_command,
+            undo_last_action,
+            resolve_disambiguation,
+            fill_command_slot,
+            open_sticky_card,
+            get_sticky_card,
             get_action_log,
             get_vault_cards,
             get_paths_info,
