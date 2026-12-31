@@ -27,6 +27,11 @@ export interface StageViewModel {
   sttModelReady: boolean;
   sttModelLabel?: string;
   sttLoading?: boolean;
+  sttLoaded?: boolean;
+  sttError?: string | null;
+  sttOom?: boolean;
+  sttDownloading?: boolean;
+  sttDownloadPct?: number;
   micMenuOpen: boolean;
   audioDevices: AudioDeviceOption[];
   selectedMicIndex: number | null;
@@ -181,9 +186,15 @@ export function renderStageView(state: JarvisAppState, vm: StageViewModel): stri
           : ""
       }
       ${
-        vm.sttModelReady
-          ? `<span class="hud-chip ok" title="Model suara lokal siap offline">${icon("mic")}<span>${esc(vm.sttLoading ? "Memuat model..." : vm.sttModelLabel || "STT Lokal Siap")}</span></span>`
-          : ""
+        vm.sttDownloading
+          ? `<span class="hud-chip active" title="Mengunduh model suara lokal">${icon("download")}<span>Mengunduh STT ${Math.round(vm.sttDownloadPct ?? 0)}%...</span></span>`
+          : vm.sttLoading
+            ? `<span class="hud-chip active" title="Memuat model suara ke memori">${icon("mic")}<span>Memuat model suara...</span></span>`
+            : vm.sttLoaded
+              ? `<span class="hud-chip ok" title="Model suara lokal siap offline">${icon("mic")}<span>${esc(vm.sttModelLabel || "STT Lokal")} · Siap</span></span>`
+              : vm.sttModelReady
+                ? `<button id="btn-stt-fallback-base" class="hud-chip warn" type="button" title="${esc(vm.sttError || "Model gagal dimuat. Klik untuk memakai Whisper base (145 MB).")}">${icon("alert")}<span>${vm.sttOom ? "RAM kurang · Klik pakai Base (145 MB)" : "STT gagal dimuat · Klik pakai Base"}</span></button>`
+                : ""
       }
     </div>
 

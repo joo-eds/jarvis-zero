@@ -43,7 +43,7 @@ let isTyping = false;
 let commandDraft = "";
 let activeCards: RichCardItem[] = [];
 let audioDevices: AudioDeviceOption[] = [];
-let modelStatus: (ModelStatusSnapshot & { stt_loading?: boolean; stt_loaded?: boolean; loaded_model_size?: string | null }) | null = null;
+let modelStatus: ModelStatusSnapshot | null = null;
 let oauthProviders: OAuthProviderStatus[] = [];
 let liveMicLevel = 0;
 let activeTimers: LiveTimerItem[] = [];
@@ -224,7 +224,7 @@ const bridge = new JarvisBridge({
     cancelAutoClose();
     store.summon(reason);
     showFalseClapBtn = reason.includes("clap");
-    if (!store.state.settings.mic_muted && !onboardingOpen && !drawerOpen && modelStatus?.stt_ready) {
+    if (!store.state.settings.mic_muted && !onboardingOpen && !drawerOpen && modelStatus?.stt_loaded) {
       void bridge.startSttListening().catch(() => {});
     }
     render();
@@ -234,7 +234,7 @@ const bridge = new JarvisBridge({
     stopConfirmTimer();
     store.retriggerClap();
     showFalseClapBtn = reason.includes("clap");
-    if (!store.state.settings.mic_muted && !onboardingOpen && !drawerOpen && modelStatus?.stt_ready) {
+    if (!store.state.settings.mic_muted && !onboardingOpen && !drawerOpen && modelStatus?.stt_loaded) {
       void bridge.startSttListening().catch(() => {});
     }
     render();
@@ -274,6 +274,10 @@ function handleWorkerEvent(evt: WorkerEventPayload): void {
         stt_ready: Boolean(params.loaded || modelStatus.stt_ready),
         stt_loaded: Boolean(params.loaded),
         stt_loading: false,
+        stt_error: typeof params.error === "string" ? params.error : null,
+        stt_oom: Boolean(
+          typeof params.error === "string" && /memori|ram|paging|bad allocation/i.test(params.error),
+        ),
         loaded_model_size: typeof params.model === "string" ? params.model : modelStatus.loaded_model_size,
       };
     }
@@ -833,6 +837,11 @@ function render(): void {
           ? `Whisper ${modelStatus.active_stt_model}`
           : undefined,
       sttLoading: Boolean(modelStatus?.stt_loading),
+      sttLoaded: Boolean(modelStatus?.stt_loaded),
+      sttError: modelStatus?.stt_error ?? null,
+      sttOom: Boolean(modelStatus?.stt_oom),
+      sttDownloading: Boolean(modelStatus?.downloading),
+      sttDownloadPct: Number(modelStatus?.progress_pct ?? 0),
       micMenuOpen,
       audioDevices,
       selectedMicIndex: store.state.settings.mic_device_index ?? null,
@@ -980,10 +989,35 @@ function bindEvents(): void {
     void bridge.hideHud();
   });
 
+  // 1-click OOM recovery chip -> download Whisper base (145 MB)
+  document.getElementById("btn-stt-fallback-base")?.addEventListener("click", async () => {
+    store.pushToast({ kind: "ok", title: "Menyiapkan Whisper Base", message: "Mengunduh Faster-Whisper Base (~145 MB) agar suara langsung aktif..." });
+    const res = await bridge.downloadModels("base", false).catch((err) => {
+      store.pushToast({ kind: "error", title: "Gagal Mengunduh", message: String(err) });
+      return null;
+    });
+    if (res) modelStatus = res as unknown as ModelStatusSnapshot;
+    render();
+  });
+
   // Voice Circle click toggles real listening / flush
   document.getElementById("btn-voice-circle")?.addEventListener("click", async () => {
     cancelAutoClose();
+    if (modelStatus?.downloading || modelStatus?.stt_loading) {
+      store.pushToast({ kind: "ok", title: "Menyiapkan Model Suara", message: "Model suara sedang dimuat/diunduh, tunggu sebentar..." });
+      return;
+    }
     if (!modelStatus?.stt_ready) {
+      onboardingOpen = true;
+      render();
+      return;
+    }
+    if (modelStatus.stt_loaded === false) {
+      store.pushToast({
+        kind: "warn",
+        title: "Model Suara Belum Aktif",
+        message: modelStatus.stt_error || "Model terlalu besar untuk memori saat ini. Pilih Whisper Base (145 MB).",
+      });
       onboardingOpen = true;
       render();
       return;
@@ -1275,7 +1309,9 @@ function bindEvents(): void {
     store.patch({ settings: { ...store.state.settings, stt_model: val } });
   });
   document.getElementById("btn-onb-download")?.addEventListener("click", async () => {
-    const res = await bridge.downloadModels(store.state.settings.stt_model || "small", true).catch((err) => {
+    const availCommit = modelStatus?.memory_budget?.avail_commit_gb;
+    const includeEmb = typeof availCommit === "number" ? availCommit >= 2.4 : true;
+    const res = await bridge.downloadModels(store.state.settings.stt_model || "small", includeEmb).catch((err) => {
       store.pushToast({ kind: "error", title: "Gagal Mengunduh", message: String(err) });
       return null;
     });
