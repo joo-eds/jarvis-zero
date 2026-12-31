@@ -4,22 +4,13 @@
 
 ---
 
-## 1. Host Toolchain Gap: `cargo` / `rustc` Not Installed on This Windows Machine
+## 1. Host Toolchain Status: Rust & NSIS Verified via GitHub Actions
 
-- **Observed Environment (`win32`):** `python 3.14.3`, `pytest 9.1.1`, `node v24.15.0`, `npm`, `vitest 2.1.9`, `vite 6.4.6`, `tsc 5.6.3`, and Playwright Chromium are installed and verified passing.
-- **Missing Toolchain:** `cargo` and `rustc` are **NOT installed** on `PATH` on this host. Consequently, `.\scripts\verify-windows.ps1` runs Steps `[1/7]`–`[5/7]` strictly (`exit 1` on any failure) and skips Steps `[6/7]` (`cargo test -p jarvis-core`) and `[7/7]` (`cargo check`) with an explicit warning.
-- **Rust Files Structurally Reviewed (Deferred for Compilation & Execution):**
-  - `src-tauri/crates/jarvis-core/src/paths.rs` (`oauth_vault` field + `ensure_dirs`)
-  - `src-tauri/crates/jarvis-core/src/config.rs` (Phase 5–7 `JarvisSettings` fields + clamping + `#[serde(default)]`)
-  - `src-tauri/crates/jarvis-core/src/db.rs` (`file_au` FTS5 update trigger, `PRAGMA busy_timeout=5000`, Phases 1–7 DDL parity)
-  - `src-tauri/crates/jarvis-core/src/supervisor.rs` (9-slot worker registry: 8 domain workers + `dispatcher`)
-  - `src-tauri/src/main.rs` & `src-tauri/src/commands.rs` (9-slot startup, `send_worker_rpc`, `execute_command` / `execute_phase1_command` alias, `prev_hwnd` focus capture & restoration, `150 ms` screenshot HUD hide/show, `undo_last_action`, `resolve_disambiguation`, `fill_command_slot`, `open_sticky_card`)
-  - `src-tauri/capabilities/default.json` (`"windows": ["main", "sticky-*"]` + `"core:window:allow-close"`)
-- **Required Action on Rust-Equipped Windows Host / CI (`.github/workflows/ci.yml`):**
-  1. Install Rustup (`x86_64-pc-windows-msvc`) + Visual Studio C++ Build Tools + WebView2 runtime.
-  2. Run `cargo test --manifest-path src-tauri\Cargo.toml -p jarvis-core -- --nocapture` (7 unit + live supervisor tests).
-  3. Run `cargo check --manifest-path src-tauri\Cargo.toml` (0 warnings, 0 errors).
-  4. Run `.\scripts\build-windows.ps1` to produce the Windows `.exe` and NSIS installer (`bundle\nsis\`).
+- **Observed Local Environment (`win32`):** `python 3.14.3`, `pytest 9.1.1`, `node v24.15.0`, `npm`, `vitest 2.1.9`, `vite 6.4.6`, `tsc 5.6.3`, and Playwright Chromium are installed locally. `cargo` and `rustc` are **NOT installed locally** on this workstation.
+- **Verified on GitHub Actions (2026-12-31):**
+  - `CI — JARVIS Zero` (`#52950199103`): **`verify-linux`** (`ubuntu-24.04`) and **`verify-windows`** (`windows-latest`) both passed **GREEN** — executing AST zero-`print()`, `pytest`, `tsc`, `vitest`, `vite build`, `cargo test -p jarvis-core` (including live supervisor crash recovery), and `cargo check`.
+  - `Build Windows Desktop (Tauri v2 NSIS)` (`#52950199142`): **`build-windows-nsis`** (`windows-latest`) passed **GREEN** — compiling `jarvis-zero.exe`, bundling `workers/` & `skills/` resources, generating the NSIS installer + Portable ZIP, and uploading artifact `JARVIS-Zero-Windows-x64-Release` (`8.45 MB`).
+- **Local Workstation Note:** Installing Rustup + MSVC Build Tools locally is only needed if you want to compile `.exe` offline on this PC instead of downloading the prebuilt GitHub Actions artifact.
 
 ---
 
