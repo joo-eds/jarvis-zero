@@ -151,6 +151,8 @@ SLOT_PROMPTS: dict[tuple[str, str], str] = {
     ("app_open", "app"): "Aplikasi apa yang ingin dibuka?",
     ("app_close", "app"): "Aplikasi apa yang ingin ditutup?",
     ("calc_eval", "expression"): "Ekspresi matematika apa yang ingin dihitung?",
+    ("task_create", "task_title"): "Apa nama tugas yang ingin ditambahkan?",
+    ("web_open", "site"): "Website atau layanan apa yang ingin dibuka?",
 }
 
 GENERIC_SLOT_PROMPTS: dict[str, str] = {
@@ -476,17 +478,78 @@ class SlotExtractor:
         if math_expr:
             slots["expression"] = math_expr
 
-        # Timer seconds slot
-        m_timer = re.search(r"\b(\d+)\s*(detik|second|seconds|sec|menit|minute|minutes|min|jam|hour|hours|hr)\b", repaired_lower)
-        if m_timer and intent in (None, "timer_set"):
-            val = max(1, int(m_timer.group(1)))
-            unit = m_timer.group(2)
-            if unit.startswith(("detik", "sec")):
-                slots["timer_seconds"] = val
-            elif unit.startswith(("menit", "min")):
-                slots["timer_seconds"] = val * 60
-            else:
-                slots["timer_seconds"] = val * 3600
+        # Timer seconds slot (supports "1 jam 15 menit", "setengah jam", "5 menit", "30 detik")
+        if intent in (None, "timer_set"):
+            total_s = 0
+            if re.search(r"\bsetengah\s+jam\b", repaired_lower):
+                total_s += 1800
+            for m_t in re.finditer(
+                r"\b(\d+)\s*(detik|second|seconds|sec|dtk|menit|minute|minutes|min|mins|mnt|jam|hour|hours|hr|hrs)\b",
+                repaired_lower,
+            ):
+                val = max(1, int(m_t.group(1)))
+                unit = m_t.group(2)
+                if unit.startswith(("detik", "sec", "dtk")):
+                    total_s += val
+                elif unit.startswith(("menit", "min", "mnt")):
+                    total_s += val * 60
+                else:
+                    total_s += val * 3600
+            if total_s > 0:
+                slots["timer_seconds"] = total_s
+
+        # Web open site / browser extraction ("buka spotify di chrome", "buka google")
+        if intent == "web_open":
+            m_br = re.search(r"\b(?:di|in|via|pakai|using)\s+(chrome|edge|firefox)\b", repaired_lower)
+            if m_br:
+                slots["browser"] = m_br.group(1)
+            known_sites = (
+                "google translate|google drive|google calendar|google maps|whatsapp web|"
+                "google|youtube|spotify|github|gmail|maps|drive|gdrive|calendar|gcal|"
+                "notion|figma|canva|instagram|tiktok|twitter|reddit|linkedin|netflix|"
+                "tokopedia|shopee|wikipedia|translate|x"
+            )
+            m_site = re.search(rf"\b({known_sites})\b", repaired_lower)
+            if m_site:
+                slots["site"] = m_site.group(1)
+            elif slots.get("url"):
+                slots["site"] = slots["url"]
+
+        # Task slots (title, priority, id)
+        if intent in ("task_create", "task_complete", "task_delete"):
+            if re.search(r"\b(?:penting|mendesak|urgent|high\s+priority|prioritas\s+tinggi)\b", repaired_lower):
+                slots["task_priority"] = "high"
+            elif re.search(r"\b(?:rendah|santai|low\s+priority|prioritas\s+rendah)\b", repaired_lower):
+                slots["task_priority"] = "low"
+            if intent in ("task_complete", "task_delete") and m_num:
+                slots["task_id"] = int(m_num.group(1))
+            t_clean = re.sub(
+                r"^(?:tolong\s+|please\s+|coba\s+)?(?:tambah(?:kan|in)?|buat|bikin|catat|add|create|new|"
+                r"selesaikan|tandai(?:\s+selesai)?|beresin|tutup|complete|finish|mark(?:\s+as\s+done)?|check\s+off|"
+                r"hapus|buang|delete|remove|cancel)\s+(?:ke\s+(?:daftar\s+)?)?"
+                r"(?:daftar\s+)?(?:tugas|task|todo|to-do|kerjaan)(?:\s+(?:baru|nomor|no\.?|selesai|done|prioritas\s+\w+|high\s+priority|low\s+priority))?\s*",
+                "",
+                repaired_lower,
+                flags=re.IGNORECASE,
+            ).strip(" :,-")
+            if t_clean and t_clean not in ("baru", "selesai", "done", "tugas", "task", "todo"):
+                slots["task_title"] = t_clean
+
+        # Unit conversion slots ("konversi 10 km ke mil", "30 c ke f")
+        if intent == "unit_convert":
+            unit_alt = r"celsius|fahrenheit|kelvin|menit|detik|mil|min|jam|km|cm|mm|mi|ft|in|kg|mg|lb|oz|tb|gb|mb|kb|m|g|b|c|f|k|h|s"
+            m_uc = re.search(
+                rf"(-?\d+(?:[.,]\d+)?)\s*({unit_alt})\b\s*(?:ke|to|jadi|berapa|=)\s*({unit_alt})\b",
+                repaired_lower,
+            )
+            if m_uc:
+                unit_norm = {
+                    "mil": "mi", "celsius": "c", "fahrenheit": "f", "kelvin": "k",
+                    "jam": "h", "menit": "min", "detik": "s",
+                }
+                slots["unit_value"] = float(m_uc.group(1).replace(",", "."))
+                slots["from_unit"] = unit_norm.get(m_uc.group(2), m_uc.group(2))
+                slots["to_unit"] = unit_norm.get(m_uc.group(3), m_uc.group(3))
 
         # Routine trigger / name
         if intent == "routine_run":

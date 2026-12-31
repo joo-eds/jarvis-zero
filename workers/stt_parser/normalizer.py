@@ -15,7 +15,7 @@ _FILLER_RE = re.compile(
 
 # Common Faster-Whisper mis-transcriptions for Indonesian/English apps & commands
 _PHONETIC_FIXES: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:gugel\s+krom|google\s+krom|krom|krum|crome|chome)\b", re.I), "chrome"),
+    (re.compile(r"\b(?:gugel\s+krom|google\s+krom|krom|krum|krome|crome|chome)\b", re.I), "chrome"),
     (re.compile(r"\b(?:gugel\s+edg|maikrosof\s+edg|edje)\b", re.I), "edge"),
     (re.compile(r"\b(?:fayerfoks|fairfoks|fire\s+fox|mozila)\b", re.I), "firefox"),
     (re.compile(r"\b(?:vi\s*es\s*kod|vs\s+code|vsc|viscode|visual\s+studio\s+code)\b", re.I), "vscode"),
@@ -33,6 +33,21 @@ _PHONETIC_FIXES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:skrip|skript)\b", re.I), "script"),
     (re.compile(r"\b(?:rutin|rutinitas)\b", re.I), "routine"),
     (re.compile(r"\b(?:notifikasi|notif)\b", re.I), "notifikasi"),
+    (re.compile(r"\b(?:alaram|alram|alarem)\b", re.I), "alarm"),
+    (re.compile(r"\b(?:pomodorro|pomodro|pomadoro)\b", re.I), "pomodoro"),
+    (re.compile(r"\b(?:gugel|googl|gugle)\b", re.I), "google"),
+    (re.compile(r"\b(?:mnt|mnit)\b", re.I), "menit"),
+    (re.compile(r"\b(?:dtk|dtik)\b", re.I), "detik"),
+    (re.compile(r"\bbrp\b", re.I), "berapa"),
+    (re.compile(r"\bskrg\b", re.I), "sekarang"),
+    (re.compile(r"\bbsk\b", re.I), "besok"),
+    (re.compile(r"\bygt\b", re.I), "yang"),
+    (re.compile(r"\byg\b", re.I), "yang"),
+    (re.compile(r"\butk\b", re.I), "untuk"),
+    (re.compile(r"\bdgn\b", re.I), "dengan"),
+    (re.compile(r"\bbgt\b", re.I), "banget"),
+    (re.compile(r"\bsm\b", re.I), "sama"),
+    (re.compile(r"\b(?:to[\s-]*do|tugasku)\b", re.I), "todo"),
 ]
 
 # Spoken Indonesian verb synonyms -> canonical command forms (preserves meaning, broadens recall)

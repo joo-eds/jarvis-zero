@@ -127,6 +127,31 @@ class RegexRuleEngine:
             (re.compile(r"\b(?:pilih|buka|select|open|pick|choose)\s+(?:kartu|card|hasil|option|pilihan)?\s*(?:nomor|no\.?|number|yang)?\s*(?:1|2|3|4|5|satu|dua|tiga|empat|lima|pertama|kedua|ketiga|first|second|third)\b", re.I), "select_card", 0.96),
             (re.compile(r"\b(?:pin|sematkan|tempel|jadikan\s+sticky)\s+(?:kartu|card|hasil)?\s*(?:nomor|no\.?|number|yang)?\s*(?:1|2|3|4|5|satu|dua|tiga|empat|lima|pertama|kedua|ketiga|first|second|third)\b", re.I), "pin_card", 0.96),
 
+            # v3.0 Smalltalk / greetings (exact/short only so real commands are never shadowed)
+            (re.compile(r"^(?:halo|hai|hi|hey|hello|selamat\s+(?:pagi|siang|sore|malam)|(?:pagi|siang|sore|malam)\s+jarvis|good\s+(?:morning|afternoon|evening)|apa\s+kabar|gimana\s+kabar(?:nya)?|how\s+are\s+you|terima\s+kasih|makasih(?:\s+(?:ya|jarvis))?|thanks|thank\s+you|oke\s+makasih|siapa\s+kamu|who\s+are\s+you|mantap\s+jarvis|keren\s+banget)(?:\s+jarvis)?$", re.I), "greeting_smalltalk", 0.98),
+
+            # v3.0 Timers & relative alarms (BEFORE reminder_snooze & reminder_create!)
+            (re.compile(r"\b(?:(?:sisa\s+(?:waktu\s+)?)?timer(?:\s+nya)?\s+(?:sisa|tinggal)\s+berapa|cek\s+(?:sisa\s+)?timer|status\s+timer|daftar\s+timer|lihat\s+timer(?:\s+aktif)?|show\s+active\s+timers?|list\s+timers?|check\s+timer|timer\s+status|time\s+(?:left|remaining)\s+on\s+timer|sisa\s+hitung\s+mundur|cek\s+hitung\s+mundur)\b", re.I), "timer_status", 0.98),
+            (re.compile(r"\b(?:(?:batalkan|batalin|stop|hentikan|matikan|matiin|hapus|clear|reset|cancel)\s+(?:semua\s+|all\s+)?(?:timer|hitung\s+mundur|countdown)|timer\s+stop)\b", re.I), "timer_cancel", 0.98),
+            (re.compile(r"\b(?:(?:set|pasang|buat|buatkan|bikin|mulai|start|setel)\s+(?:a\s+|an\s+)?(?:timer|alaram|alarm)(?:\s+(?:untuk|for|selama))?\s+(?:\d+|setengah)\s*(?:detik|dtk|sec|second|menit|mnt|min|jam|hr|hour)|hitung\s+mundur\s+\d+|(?:timer|alarm|alaram)\s+\d+\s*(?:detik|dtk|sec|menit|mnt|min|jam|hr)|^\d+\s*(?:menit|mnt|detik|dtk)\s+timer$)\b", re.I), "timer_set", 0.98),
+
+            # v3.0 Focus / Pomodoro split (BEFORE spotify_control so pause/toggle focus never hits Spotify!)
+            (re.compile(r"^(?:toggle_focus|toggle\s+focus)$|\b(?:(?:jeda|pause|resume|lanjutkan|lanjutin)\s+(?:pomodoro|focus(?:\s+timer)?|mode\s+fokus|sesi\s+fokus))\b", re.I), "focus_pause", 0.98),
+            (re.compile(r"\b(?:(?:stop|hentikan|matikan|akhiri|batalkan|cancel|end|turn\s+off|sudahi)\s+(?:pomodoro|focus(?:\s+(?:mode|timer|session))?|mode\s+fokus|sesi\s+fokus))\b", re.I), "focus_stop", 0.98),
+            (re.compile(r"\b(?:(?:cek|status|sisa|check)\s+(?:sisa\s+|waktu\s+|sesi\s+|mode\s+)?(?:pomodoro|fokus|focus)|(?:pomodoro|fokus)\s+(?:sisa|tinggal)\s+berapa)\b", re.I), "focus_status", 0.98),
+
+            # v3.0 Tasks / To-Do CRUD
+            (re.compile(r"\b(?:(?:selesaikan|tandai(?:\s+selesai)?|beresin|complete|finish|mark(?:\s+as\s+done)?|check\s+off)\s+(?:tugas|task|todo|to-do)|(?:tugas|task|todo)\s+\d+\s+(?:selesai|done|beres|kelar))\b", re.I), "task_complete", 0.97),
+            (re.compile(r"\b(?:(?:hapus|buang|delete|remove|cancel|del)\s+(?:tugas|task|todo|to-do))\b", re.I), "task_delete", 0.97),
+            (re.compile(r"\b(?:(?:lihat|cek|list|show|tampilkan|buka|check)\s+(?:semua\s+|my\s+|all\s+|daftar\s+)?(?:tugas|tasks?|todos?|to-?do(?:\s+list)?|kerjaan)|daftar\s+tugas|task\s+list|todo\s+list|what\s+are\s+my\s+tasks|ada\s+tugas\s+apa|pending\s+tasks)\b", re.I), "task_list", 0.97),
+            (re.compile(r"\b(?:(?:tambah(?:kan|in)?|buat|bikin|catat|add|create|new)\s+(?:a\s+|ke\s+(?:daftar\s+)?)?(?:daftar\s+|high\s+priority\s+|low\s+priority\s+)?(?:tugas|task|todo|to-?do))\b", re.I), "task_create", 0.97),
+
+            # v3.0 Web open & explicit "buka <site> di chrome" (BEFORE gdocs_read & app_open!)
+            (re.compile(r"\b(?:buka|open|launch|kunjungi)\s+(?:web\s+|situs\s+|website\s+|halaman\s+)?(?:https?://\S+|(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|id|co\.id|so|app)(?:/\S*)?|(?:google|youtube|github|gmail|maps|notion|figma|canva|instagram|tiktok|twitter|reddit|linkedin|netflix|tokopedia|shopee|wikipedia|whatsapp\s+web|google\s+translate)(?:\s+(?:di|in|via|pakai)\s+(?:chrome|edge|firefox))?|(?:spotify|gugel|yutub)\s+(?:di|in|via|pakai)\s+(?:chrome|edge|firefox)|web\s+spotify)\b", re.I), "web_open", 0.98),
+
+            # v3.0 Unit converter
+            (re.compile(r"\b(?:konversi|convert|ubah)\s+-?\d+(?:[.,]\d+)?\s*(?:km|cm|mm|m|mi|mil|ft|in|kg|g|mg|lb|oz|tb|gb|mb|kb|b|c|celsius|f|fahrenheit|k|kelvin|h|jam|min|menit|s|detik)\s+(?:ke|to|jadi)\b|\b\d+(?:[.,]\d+)?\s*(?:km|kg|gb|mb|tb|cm|m|c|f|jam|menit)\s+berapa\s*(?:mil|mi|g|kg|mb|gb|m|cm|f|c|detik|jam)?\b", re.I), "unit_convert", 0.97),
+
             # v2.0 Core Everyday OS, Time, SysInfo, Timer, Window, Media, Volume, Brightness
             (re.compile(r"\b(?:jam\s+berapa|sekarang\s+jam|pukul\s+berapa|tanggal\s+berapa|hari\s+(?:ini\s+)?apa|what\s+time\s+is\s+it|what\s+date\s+is\s+(?:it|today)|current\s+time)\b", re.I), "time_now", 0.98),
             (re.compile(r"\b(?:cek\s+baterai|sisa\s+baterai|status\s+baterai|battery\s+status|check\s+battery|cek\s+(?:cpu|ram|memori)|status\s+(?:sistem|laptop|pc|komputer)|system\s+(?:status|info)|kondisi\s+laptop|info\s+pc)\b", re.I), "sys_info", 0.97),
@@ -265,9 +290,9 @@ class FuzzyMatcher:
 
 
 class TfIdfLogRegClassifier:
-    """Layer 3: sklearn if installed, else pure-NumPy TF-IDF (word 1-2 + subword 3-char) + softmax LogReg."""
+    """Layer 3: sklearn if installed, else pure-NumPy hybrid word (1-2) + char_wb (3-4) TF-IDF + LogReg."""
 
-    def __init__(self, max_features: int = 620) -> None:
+    def __init__(self, max_features: int = 2200) -> None:
         self.max_features = max_features
         self.classes: list[str] = []
         self.vocab: dict[str, int] = {}
@@ -288,9 +313,12 @@ class TfIdfLogRegClassifier:
         if nw > 1:
             feats.update(f"{words[i]}_{words[i + 1]}" for i in range(nw - 1))
         for w in words:
-            if len(w) >= 4:
-                feats.add("p:" + w[:3])
-                feats.add("s:" + w[-3:])
+            padded = f"<{w}>"
+            wl = len(padded)
+            if wl >= 4:
+                feats.update("c3:" + padded[i : i + 3] for i in range(wl - 2))
+            if wl >= 5 and len(w) <= 18:
+                feats.update("c4:" + padded[i : i + 4] for i in range(wl - 3))
         return feats
 
     def fit(self, samples: list[tuple[str, str]]) -> float:
@@ -326,15 +354,7 @@ class TfIdfLogRegClassifier:
         df_counts: dict[str, int] = {}
         df_get = df_counts.get
         for t in texts:
-            words = t.lower().split()
-            nw = len(words)
-            s = set(words)
-            if nw > 1:
-                s.update(f"{words[i]}_{words[i + 1]}" for i in range(nw - 1))
-            for w in words:
-                if len(w) >= 4:
-                    s.add("p:" + w[:3])
-                    s.add("s:" + w[-3:])
+            s = self._extract_ngrams(t)
             doc_feats.append(s)
             for g in s:
                 df_counts[g] = df_get(g, 0) + 1

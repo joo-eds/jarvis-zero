@@ -25,9 +25,9 @@ comtypes>=1.4
 faster-whisper>=1.1
 huggingface-hub>=0.24
 tokenizers>=0.20
+rapidfuzz>=3.9
 
 # Optional Phase 2-4 accelerator extras (fallbacks exist when omitted):
-# rapidfuzz>=3.9
 # scikit-learn>=1.5
 # trafilatura>=1.12
 # yt-dlp>=2024.8.6
