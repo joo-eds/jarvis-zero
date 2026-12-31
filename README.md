@@ -1,23 +1,31 @@
 # JARVIS Zero
 
-Asisten desktop Windows 10/11 **100% tanpa LLM dan tanpa AI API key** dengan HUD bergaya *Iron Man Holo*, deteksi tepuk tangan 2x (*prok-prok*) terlatih lokal, dan arsitektur modular multi-worker.
+Asisten desktop Windows 10/11 **100% tanpa LLM dan tanpa AI API key** dengan antarmuka **Iron Man Holo HUD**, wake trigger tepuk tangan 2x (*prok-prok*) terlatih lokal, dan arsitektur modular multi-worker.
 
-## Status Saat Ini: Fase 1 Complete (Verified di Linux VM)
+## Dokumentasi Lengkap (Agent-Ready)
 
-| Fase | Ruang Lingkup | Status |
-| :--- | :--- | :--- |
-| **Fase 1** | Core Tauri v2 HUD + Rust daemon + System Tray (Hijau/Cyan/Abu) + Global Hotkey (`Ctrl+Alt+Space`) + Python `audio_wake` worker (DSP + 13-dim MFCC + Adaptive Noise Floor + Loopback Guard) + Guided 3-Step Clap Training Wizard + GUI Settings (`settings.sqlite`) + Workers & Diagnostics | **Selesai (Fase 1)** |
-| **Fase 2** | `faster-whisper` (`base`/`small` INT8) + Silero VAD 2.0s + 3-layer parser (`Regex` → `rapidfuzz` → `TF-IDF/LR`) + Context Stack 10 item + Chained Commands + Piper/SAPI TTS | Planned |
-| **Fase 3** | Reminders SQLite + Notes Markdown FTS5 + Clipboard Watcher (500 cap) + Screenshot (Full & Drag) + Vault Dual Index + OCR (`Windows.Media.Ocr`) + QR (`zxing-cpp`) + `python-docx` 4 templates + Auto-Type (`SendInput` + `Esc` kill-switch) | Planned |
-| **Fase 4** | Web monitor & `httpx`/`trafilatura` fetch + 5-card zero-AI search + Google Calendar/Docs/Spotify OAuth2 (Windows DPAPI) + YouTube `yt-dlp` + Analytics toolkit + Macro Builder + drop-in `skills/` + portable `.exe` | Planned |
+Repository ini disusun agar manusia maupun coding agent lain (Antigravity, Claude Code, Codex, Cursor, Goose, Devin) dapat langsung melanjutkan pengembangan secara sistematis tanpa kehilangan konteks:
 
-## Arsitektur
+| Dokumen | Isi Utama |
+| :--- | :--- |
+| [`AGENTS.md`](./AGENTS.md) | Aturan wajib, hard invariants, peta repo, dan perintah kanonik untuk agent |
+| [`PRD.md`](./PRD.md) | Product Requirements Document (70 keputusan terkunci, budget performa, definisi MVP vs Max) |
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Diagram arsitektur proses, state machine, kontrak NDJSON JSON-RPC 2.0, pipeline DSP/MFCC, skema SQLite FTS5, & lifecycle `prev_hwnd` |
+| [`WORKFLOW.md`](./WORKFLOW.md) | Disiplin TDD, failure-case testing, Anti-Slop 7-Axis Quality Gate, & 2-Pass Self-Review |
+| [`ROADMAP.md`](./ROADMAP.md) | Peta jalan sistematis **4 Fase · 24 Tiket (`T1`–`T24`)** dari Core → Voice MVP → Daily Driver → Full Max v1.0 |
+| [`docs/BLUEPRINT.md`](./docs/BLUEPRINT.md) | Master Blueprint lengkap hasil 7 ronde `/grill-me` (Q1–Q70) |
+| [`docs/build-memory/`](./docs/build-memory/) | Ledger progres (`BUILD_INDEX.md`), ADR (`ARCHITECTURE_DECISIONS.md`), matriks `COVERAGE_MATRIX.csv`, & gap Windows (`DEFERRALS.md`) |
 
-- `src-tauri/` — Shell Tauri v2 (frameless, transparent, always-on-top, sembunyi ke System Tray saat standby, tangkap `prev_hwnd` sebelum mencuri fokus keyboard).
-- `src-tauri/crates/jarvis-core/` — Library daemon Rust: `paths.rs`, `config.rs` (`settings.sqlite` WAL), `db.rs` (`jarvis.db` WAL + FTS5), `ipc.rs` (NDJSON JSON-RPC 2.0), `supervisor.rs` (isolasi & auto-restart worker), `telemetry.rs`, `window_win.rs`.
-- `workers/audio_wake/` — Worker Python murni NumPy: `dsp.py` (1–4 kHz band ratio, 13-dim MFCC, 32-band FFT), `clap_detector.py`, `trainer.py` (3-step wizard), `audio_io.py` (default mic hot-plug + opsional WASAPI loopback), `worker.py`.
-- `src/` — Frontend Vanilla TypeScript + Vanilla CSS (*Obsidian-Navy Aerospace Holo*, zero Tailwind, zero raw emojis, `tabular-nums`, 8-state interactive controls, canvas `requestAnimationFrame` auto-pause saat tersembunyi).
-- `docs/build-memory/` — Ledger keputusan arsitektur (`ARCHITECTURE_DECISIONS.md`), coverage Q1–Q70 (`COVERAGE_MATRIX.csv`), progres (`BUILD_INDEX.md`), dan gap verifikasi Windows (`DEFERRALS.md`).
+---
+
+## Ringkasan 4 Fase Menuju Versi Maksimal
+
+1. **Fase 1 — Core Foundation (`T1`–`T6`, Selesai):** Tauri v2 *Iron Man Holo* HUD, Rust daemon (`jarvis-core`), System Tray (Hijau/Cyan/Abu), global hotkey `Ctrl+Alt+Space`, `prev_hwnd` focus capture, Python `audio_wake` worker (NumPy DSP + 13-dim MFCC + adaptive noise floor + WASAPI loopback guard), 3-step guided Clap Training Wizard, GUI Settings (`settings.sqlite`), dan Workers & Self-Diagnostics.
+2. **Fase 2 — Functional Voice MVP (`T7`–`T12`, Berikutnya):** `faster-whisper` (`base`/`small` INT8) hot-standby, `Silero VAD` ONNX jeda hening `2.0s`, parser 3-lapis tanpa LLM (`Regex` → `rapidfuzz` → `TF-IDF/LR`), slot extractor ID/EN, context stack 10 item, chained commands, top-3 disambiguation chips, dan TTS offline (Piper/SAPI).
+3. **Fase 3 — Daily Driver Productivity & Vision (`T13`–`T18`):** Reminders SQLite tahan reboot, Notes Markdown + FTS5, Clipboard watcher (max 500 + skip rahasia), Screenshot (Full & Drag), Vault dual index + zero-LLM "Tanya File", floating drag-out & Sticky Holo cards, `Windows.Media.Ocr`, `zxing-cpp` QR scanner, `python-docx` 4 template, dan `SendInput` Auto-Type (`Esc` kill-switch).
+4. **Fase 4 — Full Maximum v1.0 (`T19`–`T24`):** Website status/SSL monitor, `httpx`/`trafilatura` fetch, zero-AI 5-card search, Google Calendar + Google Docs + Spotify OAuth2 (token lokal terenkripsi Windows DPAPI), YouTube `yt-dlp`, toolkit analisa ringan (CSV/stats/JSON/diff/hash), kontrol OS Windows, GUI Macro Builder, drop-in `skills/` plugin, dan rilis portable `.exe` / NSIS installer.
+
+---
 
 ## Verifikasi Lokal
 
@@ -28,7 +36,7 @@ Asisten desktop Windows 10/11 **100% tanpa LLM dan tanpa AI API key** dengan HUD
 ## Menjalankan Preview Live HUD (Browser + Worker Python Asli)
 
 ```bash
-.venv/bin/python scripts/dev_bridge.py
+JARVIS_AUDIO_HEADLESS=1 .venv/bin/python scripts/dev_bridge.py
 # Di terminal lain:
 npm run dev
 ```
@@ -40,4 +48,4 @@ npm run dev
 .\scripts\build-windows.ps1
 ```
 
-Lihat `docs/build-memory/DEFERRALS.md` untuk daftar pemeriksaan hardware/Win32 yang perlu divalidasi langsung di Windows 10/11 (mikrofon WASAPI fisik, loopback speaker, registry auto-start, dan WebView2 acrylic transparency).
+Lihat [`docs/build-memory/DEFERRALS.md`](./docs/build-memory/DEFERRALS.md) untuk daftar pemeriksaan hardware/Win32 yang perlu divalidasi langsung di Windows 10/11 (mikrofon WASAPI fisik, loopback speaker, registry auto-start, dan transparansi WebView2).
